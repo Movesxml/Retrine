@@ -7,6 +7,8 @@
 const NSTimeInterval SGLyricsAIUnlimitedTimeout = 10 * 365 * 24 * 60 * 60;
 static const NSInteger kDefaultAITimeout = 120;
 static NSMutableDictionary<NSNumber *, NSArray<NSDictionary *> *> *sg_recentModels;
+static NSMutableDictionary<NSString *, NSArray *> *sg_modelLists;   // for the launch, by service, address and key
+static SGLyricsRecency sg_modelOrder = {.limit = 16};
 
 static NSArray<NSString *> *aiFallbackThinkingLevels(SGLyricsAI service) {
     switch (service) {
@@ -131,6 +133,9 @@ static void rememberAIModels(SGLyricsAI service, NSArray *models) {
 
 void SGLyricsAIForgetRecentModels(SGLyricsAI service) {
     [sg_recentModels removeObjectForKey:@(service)];
+    NSString *prefix = [NSString stringWithFormat:@"%ld|", (long)service];
+    for (NSString *identity in sg_modelLists.allKeys)
+        if ([identity hasPrefix:prefix]) SGLyricsCacheRemove(sg_modelLists, &sg_modelOrder, identity);
 }
 
 static NSInteger aiTimeoutSeconds(void) {
@@ -310,9 +315,6 @@ SGModelFit SGLyricsModelFit(NSDictionary *model) {
         [description containsString:@"text generation"] || [description containsString:@"translation"]) return SGModelText;
     return SGModelUnknown;
 }
-
-static NSMutableDictionary<NSString *, NSArray *> *sg_modelLists;   // for the launch, by service, address and key
-static SGLyricsRecency sg_modelOrder = {.limit = 16};
 
 // A request that never reached the service says why in its NSError: an ATS refusal (the address is
 // plain HTTP and the app carries no exception for it), a host that does not resolve, no network, or

@@ -20,6 +20,7 @@ void SGLyricsAISendPreferringThinking(NSURLRequest *request, SGLyricsAI service,
 // provider omitted capabilities, while an empty list means it explicitly allows no effort selection.
 NSArray<NSString *> *SGLyricsAIThinkingLevels(SGLyricsAI service);
 NSArray<NSString *> *SGLyricsAIThinkingLevelsInModel(SGLyricsAI service, NSDictionary *model);
+// Drop the service's fetched model lists and derived thinking choices after a successful credential change.
 void SGLyricsAIForgetRecentModels(SGLyricsAI service);
 NSUInteger SGDeepLCredentialGeneration(void);
 void SGGoogleTranslateLyrics(NSString *, NSArray *, NSString *, SGTranslationTransport, SGLyricsTranslated);

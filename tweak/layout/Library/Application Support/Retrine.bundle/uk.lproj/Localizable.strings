@@ -4175,7 +4175,7 @@
 "settings.translation.thinking.low" = "Низьке";
 "settings.translation.thinking.max" = "Максимальне";
 "settings.translation.thinking.medium" = "Середнє";
-"settings.translation.thinking.minimal" = "Мінімальний";
+"settings.translation.thinking.minimal" = "Мінімальне";
 "settings.translation.thinking.none" = "Вимк.";
 "settings.translation.thinking.subtitle" = "Рівні відповідають API кожної служби. «Автоматично» використовує її звичне значення; якщо вибрана модель відхиляє рівень, запит повторюється без цього налаштування.";
 "settings.translation.thinking.title" = "Міркування";

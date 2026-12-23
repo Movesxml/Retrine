@@ -212,7 +212,7 @@ static void checkModelLists(void) {
             @"low": @{@"supported": @YES}, @"medium": @{@"supported": @YES}, @"high": @{@"supported": @YES},
             @"xhigh": @{@"supported": @NO}, @"max": @{@"supported": @YES}}}},
         @{@"id": @"no-effort", @"capabilities": @{@"thinking": @{@"supported": @NO}}}]});
-    CHECK([SGLyricsAIThinkingLevelsInModel(SGLyricsAIClaude, effortModels[0]) isEqual:@[@"low", @"medium", @"high", @"max"]]);
+    CHECK(([SGLyricsAIThinkingLevelsInModel(SGLyricsAIClaude, effortModels[0]) isEqual:@[@"low", @"medium", @"high", @"max"]]));
     NSArray *noClaudeEffort = SGLyricsAIThinkingLevelsInModel(SGLyricsAIClaude, effortModels[1]);
     CHECK([noClaudeEffort isEqual:@[]]);
     NSArray *reasoningLevels = SGLyricsAIModelsIn(SGLyricsAIOpenAI, @{@"data": @[
@@ -221,10 +221,10 @@ static void checkModelLists(void) {
         @{@"id": @"r3", @"reasoning": NSNull.null},
         @{@"id": @"r4", @"supported_parameters": @[@"reasoning"]},
         @{@"id": @"r5", @"supported_parameters": @[@"temperature"]}]});
-    CHECK([SGLyricsAIThinkingLevelsInModel(SGLyricsAIOpenAI, reasoningLevels[0]) isEqual:@[@"minimal", @"low", @"medium", @"high"]]);
+    CHECK(([SGLyricsAIThinkingLevelsInModel(SGLyricsAIOpenAI, reasoningLevels[0]) isEqual:@[@"minimal", @"low", @"medium", @"high"]]));
     NSArray *noOpenAIEffort = SGLyricsAIThinkingLevelsInModel(SGLyricsAIOpenAI, reasoningLevels[1]);
     CHECK([noOpenAIEffort isEqual:@[]]);
-    CHECK([SGLyricsAIThinkingLevelsInModel(SGLyricsAIOpenAI, reasoningLevels[2]) isEqual:@[@"none", @"minimal", @"low", @"medium", @"high", @"xhigh", @"max"]]);
+    CHECK(([SGLyricsAIThinkingLevelsInModel(SGLyricsAIOpenAI, reasoningLevels[2]) isEqual:@[@"none", @"minimal", @"low", @"medium", @"high", @"xhigh", @"max"]]));
     CHECK(!SGLyricsAIThinkingLevelsInModel(SGLyricsAIOpenAI, reasoningLevels[3]));
     NSArray *plainOpenAI = SGLyricsAIThinkingLevelsInModel(SGLyricsAIOpenAI, reasoningLevels[4]);
     CHECK([plainOpenAI isEqual:@[]]);

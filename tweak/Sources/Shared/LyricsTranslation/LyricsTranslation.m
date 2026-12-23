@@ -76,7 +76,11 @@ static NSDictionary *keyQuery(void) {
 
 static _Atomic NSUInteger sg_credentialGeneration[3];   // by SGLyricsAI; read off the main queue by retries
 NSUInteger SGLyricsCredentialGeneration(SGLyricsAI service) { return atomic_load(&sg_credentialGeneration[service]); }
-void SGLyricsCredentialChanged(SGLyricsAI service) { atomic_fetch_add(&sg_credentialGeneration[service], 1); }
+void SGLyricsCredentialChanged(SGLyricsAI service) {
+    atomic_fetch_add(&sg_credentialGeneration[service], 1);
+    // Model capabilities are fetched with the credential; a different key must not keep the old account's choices.
+    SGLyricsAIForgetRecentModels(service);
+}
 NSString *SGLyricsKeyChangedProblem(void) {
     return SGL(@"settings.translation.error.keychanged", @"The API key changed while this was translating. Try again.");
 }

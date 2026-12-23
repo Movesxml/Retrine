@@ -152,6 +152,7 @@ static BOOL storeKey(NSString *key, NSString *host) {
         }
     }
     if (status != errSecSuccess) SGLog(@"openai translation: the key could not be kept (%d)", (int)status);
+    if (status == errSecSuccess) SGLyricsAIForgetRecentModels(SGLyricsAIOpenAI);
     return status == errSecSuccess;
 }
 // A bare hostname does not identify a custom service, even when it matches the active host.
@@ -233,7 +234,9 @@ BOOL SGOpenAIForgetKeys(void) {
     OSStatus status = SecItemDelete((__bridge CFDictionaryRef)@{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
                                                                 (__bridge id)kSecAttrService: kService});
     if (status != errSecSuccess && status != errSecItemNotFound) SGLog(@"openai translation: the keys could not be cleared (%d)", (int)status);
-    return status == errSecSuccess || status == errSecItemNotFound;
+    BOOL removed = status == errSecSuccess || status == errSecItemNotFound;
+    if (removed) SGLyricsAIForgetRecentModels(SGLyricsAIOpenAI);
+    return removed;
 }
 NSString *SGOpenAIModel(void) {
     return SGLyricsAICleanModel([NSUserDefaults.standardUserDefaults objectForKey:SGKeyLyricsOpenAIModel]) ?: kModel;

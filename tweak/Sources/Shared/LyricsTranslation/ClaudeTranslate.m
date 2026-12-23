@@ -40,6 +40,7 @@ static BOOL storeKey(NSString *key) {
     SGTranslationMemoClear(&sg_done);
     OSStatus status = SGStoreDeviceKey(keyQuery(), key);
     if (status != errSecSuccess) SGLog(@"claude: the key could not be kept (%d)", (int)status);
+    if (status == errSecSuccess) SGLyricsAIForgetRecentModels(SGLyricsAIClaude);
     return status == errSecSuccess;
 }
 BOOL SGClaudeKeySet(void) { return sg_keyAvailable ? sg_keyAvailable.boolValue : storedKey() != nil; }
@@ -51,7 +52,9 @@ BOOL SGClaudeForgetKey(void) {
     OSStatus status = SecItemDelete((__bridge CFDictionaryRef)@{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
                                                                 (__bridge id)kSecAttrService: kService});
     if (status != errSecSuccess && status != errSecItemNotFound) SGLog(@"claude: the keys could not be cleared (%d)", (int)status);
-    return status == errSecSuccess || status == errSecItemNotFound;
+    BOOL removed = status == errSecSuccess || status == errSecItemNotFound;
+    if (removed) SGLyricsAIForgetRecentModels(SGLyricsAIClaude);
+    return removed;
 }
 NSString *SGClaudeModel(void) {
     return SGLyricsAICleanModel([NSUserDefaults.standardUserDefaults objectForKey:SGKeyLyricsClaudeModel]) ?: kModel;

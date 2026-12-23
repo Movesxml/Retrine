@@ -76,11 +76,7 @@ static NSDictionary *keyQuery(void) {
 
 static _Atomic NSUInteger sg_credentialGeneration[3];   // by SGLyricsAI; read off the main queue by retries
 NSUInteger SGLyricsCredentialGeneration(SGLyricsAI service) { return atomic_load(&sg_credentialGeneration[service]); }
-void SGLyricsCredentialChanged(SGLyricsAI service) {
-    atomic_fetch_add(&sg_credentialGeneration[service], 1);
-    // Model capabilities are fetched with the credential; a different key must not keep the old account's choices.
-    SGLyricsAIForgetRecentModels(service);
-}
+void SGLyricsCredentialChanged(SGLyricsAI service) { atomic_fetch_add(&sg_credentialGeneration[service], 1); }
 NSString *SGLyricsKeyChangedProblem(void) {
     return SGL(@"settings.translation.error.keychanged", @"The API key changed while this was translating. Try again.");
 }
@@ -107,6 +103,7 @@ static BOOL storeKey(NSString *key) {
     SGTranslationMemoClear(&sg_done);
     OSStatus status = SGStoreDeviceKey(keyQuery(), key);
     if (status != errSecSuccess) SGLog(@"gemini: the key could not be kept (%d)", (int)status);
+    if (status == errSecSuccess) SGLyricsAIForgetRecentModels(SGLyricsAIGemini);
     return status == errSecSuccess;
 }
 
@@ -287,7 +284,9 @@ BOOL SGGeminiForgetKey(void) {
     OSStatus status = SecItemDelete((__bridge CFDictionaryRef)@{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
                                                                 (__bridge id)kSecAttrService: kService});
     if (status != errSecSuccess && status != errSecItemNotFound) SGLog(@"gemini: the keys could not be cleared (%d)", (int)status);
-    return status == errSecSuccess || status == errSecItemNotFound;
+    BOOL removed = status == errSecSuccess || status == errSecItemNotFound;
+    if (removed) SGLyricsAIForgetRecentModels(SGLyricsAIGemini);
+    return removed;
 }
 
 void SGLyricsTranslateWithGemini(NSString *trackID, NSArray<SGKaraokeLine *> *lines, NSString *languageTag,

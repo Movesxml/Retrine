@@ -201,6 +201,7 @@ NSArray<SGUpdateRelease *> *SGUpdateReleases(void) {
         release.prerelease = prerelease;
         release.date = stringOr(entry[@"date"], @"");
         release.url = githubLink(entry[@"url"]);
+        if ([entry[@"kitDigests"] isKindOfClass:NSDictionary.class]) release.kitDigests = entry[@"kitDigests"];
         release.changes = SGUpdateChangesIn(stringOr(entry[@"notes"], @""));
         [releases addObject:release];
     }
@@ -236,11 +237,26 @@ NSString *SGUpdateStatus(void) {
     if (sg_failure) return sg_failure;
     NSString *latest = SGUpdateVersion();
     if (latest) return [latest stringByAppendingString:SGL(@"settings.mod.update.status.is_out", @" is out")];
-    if (SGUpdateChecked()) return SGL(@"settings.mod.update.status.up_to_date", @"up to date");
+    if (SGUpdateChecked()) return SGL(@"settings.mod.update.status.up_to_date", @"Up to date");
     return SGL(@"settings.mod.update.status.not_checked", @"not checked");
 }
 
 #pragma mark - the check
+
+static NSDictionary *kitDigests(id assets) {
+    if (![assets isKindOfClass:NSArray.class]) return nil;
+    NSMutableDictionary *digests = [NSMutableDictionary dictionary];
+    for (id asset in assets) {
+        if (![asset isKindOfClass:NSDictionary.class]) continue;
+        NSString *name = stringOr(asset[@"name"], nil);
+        if (![name isEqual:SGUpdateKitArchive] && ![name isEqual:SGUpdateKitChecksum]) continue;
+        NSString *digest = stringOr(asset[@"digest"], nil);
+        if (digests[name] || !digest ||
+            [digest rangeOfString:@"\\Asha256:[0-9a-f]{64}\\z" options:NSRegularExpressionSearch].location != 0) return nil;
+        digests[name] = [digest substringFromIndex:@"sha256:".length];
+    }
+    return digests.count == 2 ? digests : nil;
+}
 
 // Drafts never count, and pre-releases only while Include betas is on. GitHub answers newest first;
 // the sort keeps that true whatever order a hand-made release lands in. A reply with nothing that counts
@@ -259,13 +275,15 @@ NSArray<NSDictionary *> *SGUpdateReleasesFrom(NSData *data) {
         // A beta tag published without GitHub's mark is still a beta.
         BOOL prerelease = [release[@"prerelease"] boolValue] || isPrerelease(tag);
         if (prerelease && !betas) continue;
-        [entries addObject:@{
+        NSMutableDictionary *entry = [@{
             @"version": [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag,
             @"notes": stringOr(release[@"body"], @""),
             @"date": stringOr(release[@"published_at"], @""),
             @"url": githubLink(release[@"html_url"]) ?: @"",
             @"prerelease": @(prerelease),
-        }];
+        } mutableCopy];
+        entry[@"kitDigests"] = kitDigests(release[@"assets"]);
+        [entries addObject:entry];
     }
     [entries sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         if (SGVersionIsNewer(a[@"version"], b[@"version"])) return NSOrderedAscending;

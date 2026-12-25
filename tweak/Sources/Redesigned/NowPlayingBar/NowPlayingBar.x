@@ -79,6 +79,9 @@ static void refreshMiniTint(void) {
     if (pane.overrideUserInterfaceStyle != style) pane.overrideUserInterfaceStyle = style;
     if ([pane isKindOfClass:UIVisualEffectView.class] && ![pane conformsToProtocol:@protocol(SGAdaptiveGlass)]) {
         UIView *content = ((UIVisualEffectView *)pane).contentView;
+        // Round the shade itself; clipping the native effect would cut off its shadow.
+        content.layer.cornerCurve = kCACornerCurveContinuous;
+        content.layer.cornerRadius = sg_glassRadius;
         content.backgroundColor = SGRThemeEnabled() ? nil : [UIColor colorWithWhite:0 alpha:0.45];
     }
     NSInteger mode = SGInt(SGRKeyMiniTintMode, SGRMiniTintDefault);
@@ -722,7 +725,7 @@ static void placeNextButton(UIView *bar, SGRBarButtons layout) {
 
 // In the row the card keeps the cover, the title and play, as the Music app's does: the device, add and Next
 // buttons stand aside while it is there and come back with the full card, the device button staying when the
-// Player page's Device button asks for it (SGRKeyBarInlineConnect). The iPad capsule keeps Next and its own buttons,
+// Tab bar & mini player page's Device button when minimized asks for it (SGRKeyBarInlineConnect). The iPad capsule keeps Next and its own buttons,
 // and the device and add buttons stand aside for them. Only what this hid is shown again.
 typedef NS_ENUM(NSInteger, SGRBarTuck) { SGRBarTuckNone, SGRBarTuckRow, SGRBarTuckCapsule };
 static NSHashTable<UIView *> *sg_tucked;
@@ -1832,13 +1835,13 @@ static void placeText(UIView *page) {
         if (track) title = barTrackTitle(track, known, mode, &artists);
     } else if (artists) {
         title = [line substringToIndex:line.length - artists.length - kBullet.length];
+    } else if (shown) {
+        artists = shown;
     } else {
         NSRange bullet = [line rangeOfString:kBullet];
         if (bullet.location != NSNotFound) {
             title = [line substringToIndex:bullet.location];
             artists = [line substringFromIndex:NSMaxRange(bullet)];
-        } else {
-            artists = shown;
         }
     }
 

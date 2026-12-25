@@ -100,7 +100,9 @@ NSArray<SGModSection *> *SGRAppearanceSections(void) {
         SGWithSymbol(touch, @"hand.tap"),
     ]];
     NSString *glassTitle = SGL(@"settings.appearance.glass.header", @"Glass");
-    [sections addObject:SGNotedSection(glassTitle, glass, SGRestartNote)];
+    NSString *glassNote = systemGlass ? [@[SGL(@"settings.appearance.glass.bar_note", @"Choose the tab bar’s glass color in Tab bar & mini player."), SGRestartNote]
+        componentsJoinedByString:@" "] : SGRestartNote;
+    [sections addObject:SGNotedSection(glassTitle, glass, glassNote)];
     [sections addObject:SGMenuSection(YES)];
     NSString *standard = SGL(@"settings.appearance.motion.standard", @"Standard");
     NSArray *motionModes = @[standard, SGL(@"settings.appearance.motion.snappy", @"Snappy"),

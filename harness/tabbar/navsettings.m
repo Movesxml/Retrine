@@ -2,6 +2,7 @@
 // on, its preview reads the fade, and flipping the switch takes the fade off the real bar under the page at once and
 // out of the preview.
 #import <UIKit/UIKit.h>
+#import <dlfcn.h>
 #import "../harness-fail.h"
 #import "../harness-wait.h"
 #import "Core/SGViewTree.h"
@@ -11,7 +12,12 @@
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "tint-pixel.h"
 #import "Shared/Navigation/TabIcons.h"
+#import "Shared/Gestures/TapActions.h"
+#import "touch.h"
 #import "Settings/SGModPage.h"
+#import "Settings/SGPageStyle.h"
+#import "Settings/SGSettingsSearch.h"
+#import "../../NativeDownloads/src/UI/PixiePageNavigation.h"
 #import "Shared/ShaderPort/SGPortHost.h"
 #import "Shared/Lyrics/KaraokeTiming.h"
 
@@ -134,7 +140,43 @@ static UIView *redTint(UIView *root) {
     });
 }
 
-static void checkTints(UITableView *table, UIView *preview, UIView *root) {
+static UITabBar *barIn(UIView *root);
+extern NSInteger sgHarnessAccentRGB;
+
+static UIButton *tintSwatch(UITableView *table, NSString *name) {
+    NSIndexPath *path = [NSIndexPath indexPathForRow:0 inSection:table.numberOfSections - 1];
+    [table scrollToRowAtIndexPath:path atScrollPosition:UITableViewScrollPositionBottom animated:NO];
+    [table layoutIfNeeded];
+    UITableViewCell *cell = [table cellForRowAtIndexPath:path];
+    UIButton *pick = (id)SGFirstView(cell.contentView, ^BOOL(UIView *view) {
+        return [view isKindOfClass:UIButton.class] && [view.accessibilityLabel isEqual:name];
+    });
+    HARNESS_CHECK(pick.window);
+    return pick;
+}
+
+static void chooseTint(UITableView *table, NSString *name) {
+    UIButton *pick = tintSwatch(table, name);
+    [pick sendActionsForControlEvents:UIControlEventTouchUpInside];
+    HARNESS_CHECK(pick.selected);
+}
+
+static void customTint(UITableView *table, UINavigationController *nav, NSInteger initial, NSInteger next) {
+    [tintSwatch(table, @"Custom") sendActionsForControlEvents:UIControlEventTouchUpInside];
+    HARNESS_AWAIT(nav.presentedViewController.view.window && !nav.presentedViewController.transitionCoordinator);
+    UINavigationController *sheet = (id)nav.presentedViewController;
+    UIColorPickerViewController *picker = (id)sheet.topViewController;
+    HARNESS_CHECK([picker isKindOfClass:UIColorPickerViewController.class]);
+    CGFloat r, g, b;
+    HARNESS_CHECK([picker.selectedColor getRed:&r green:&g blue:&b alpha:NULL]);
+    HARNESS_CHECK(((lround(r * 255) << 16) | (lround(g * 255) << 8) | lround(b * 255)) == initial);
+    if (next >= 0) picker.selectedColor = SGColorRGB(next);
+    UIBarButtonItem *button = next >= 0 ? picker.navigationItem.rightBarButtonItem : picker.navigationItem.leftBarButtonItem;
+    HARNESS_CHECK([UIApplication.sharedApplication sendAction:button.action to:button.target from:button forEvent:nil]);
+    HARNESS_AWAIT(!nav.presentedViewController && !nav.transitionCoordinator);
+}
+
+static void checkTints(UITableView *table, UIView *preview, UIView *root, UINavigationController *nav) {
     UIView *glass;
     SGRNowPlayingCardSource(&glass);
     HARNESS_CHECK(glass.window && !redTint(root) && !redTint(preview));
@@ -155,12 +197,39 @@ static void checkTints(UITableView *table, UIView *preview, UIView *root) {
         return pixel.b == pixel.a && !pixel.r && !pixel.g && pixel.a > 0 && pixel.a < 128;
     });
     HARNESS_CHECK(blue && glass.overrideUserInterfaceStyle == UIUserInterfaceStyleDark);
+    CGPoint before = table.contentOffset;
     [table reloadData];
-    NSIndexPath *reset = [NSIndexPath indexPathForRow:1 inSection:table.numberOfSections - 1];
-    [table.delegate tableView:table didSelectRowAtIndexPath:reset];
+    HARNESS_CHECK([tintSwatch(table, @"Custom").accessibilityValue isEqual:@"#FF0000"]);
+    chooseTint(table, @"Red");
+    HARNESS_CHECK([barIn(root).tintColor isEqual:UIColor.whiteColor] && [barIn(preview).tintColor isEqual:UIColor.whiteColor]);
+    customTint(table, nav, 0xFF0000, 0x2255FF);
+    HARNESS_CHECK(SGInt(SGRKeyTabTint, -1) == 0x2255FF && [tintSwatch(table, @"Custom").accessibilityValue isEqual:@"#2255FF"]);
+    chooseTint(table, @"Accent color");
+    HARNESS_CHECK(SGInt(SGRKeyTabTint, -1) == 0x1ED760);
+    HARNESS_CHECK([barIn(root).tintColor isEqual:UIColor.blackColor] && [barIn(preview).tintColor isEqual:UIColor.blackColor]);
+    sgHarnessAccentRGB = 0xFF0000;
+    [center postNotificationName:SGRAccentDidChangeNotification object:nil];
+    [root layoutIfNeeded];
+    [preview layoutIfNeeded];
+    HARNESS_CHECK(redTint(root) && redTint(preview) && [barIn(root).tintColor isEqual:UIColor.whiteColor]);
+    sgHarnessAccentRGB = 0x1ED760;
+    [center postNotificationName:SGRAccentDidChangeNotification object:nil];
+    SGRSetTabBarMinimized(YES,NO);
+    SGHarnessCheckRail(root,YES);
+    HARNESS_CHECK(barIn(root).overrideUserInterfaceStyle == UIUserInterfaceStyleLight);
+    SGRSetTabBarMinimized(NO,NO);
+    SGHarnessCheckRail(root,NO);
+    chooseTint(table, @"None");
+    customTint(table, nav, 0x2255FF, -1);
+    HARNESS_CHECK(tintSwatch(table, @"None").selected);
+    [table setContentOffset:before animated:NO];
+    [table layoutIfNeeded];
     [root layoutIfNeeded];
     [preview layoutIfNeeded];
     HARNESS_CHECK(!redTint(root) && !redTint(preview) && blue.window && ambientHost.window);
+    HARNESS_CHECK(![NSUserDefaults.standardUserDefaults objectForKey:SGRKeyTabTint] &&
+                  !SGHidden(SGRKeyTabTintAccent) && barIn(root).overrideUserInterfaceStyle == UIUserInterfaceStyleDark);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyTabTintCustom];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyMiniTint];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyMiniTintMode];
     SGPrefsChanged();
@@ -197,7 +266,7 @@ static void adjustBackdrop(UITableView *table, UIView *preview, UIView *root, UI
     SGHarnessCheckRail(root,YES);
     SGRSetTabBarMinimized(NO,NO);
     SGHarnessCheckRail(root,NO);
-    checkTints(table, preview, root);
+    checkTints(table, preview, root, nav);
     NSArray *keys = @[SGRKeyNavbarBlur, SGRKeyNavbarStrength, SGRKeyNavbarRange];
     NSArray *bad = @[@999, @(-10), @"bad"], *bounded = @[@100, @0, @88], *changes = @[@42, @70, @60];
     for (NSInteger i = 0; i < 3; i++) {
@@ -236,6 +305,65 @@ static void adjustBackdrop(UITableView *table, UIView *preview, UIView *root, UI
     HARNESS_CHECK(live.bounds.size.height == liveHeight && sample.bounds.size.height == sampleHeight);
 }
 
+static __weak UITableViewCell *layoutFocus;
+
+void UIAccessibilityPostNotification(UIAccessibilityNotifications notification, id argument) {
+    static void (*post)(UIAccessibilityNotifications, id);
+    if (!post) post = (void (*)(UIAccessibilityNotifications, id))dlsym(RTLD_NEXT, "UIAccessibilityPostNotification");
+    if (notification == UIAccessibilityLayoutChangedNotification && [argument isKindOfClass:UITableViewCell.class])
+        layoutFocus = argument;
+    post(notification, argument);
+}
+
+static void checkNavbarSearch(UIViewController *owner) {
+    HARNESS_CHECK(SGAccessibilityTextSize());
+    SGSearchForgetRecents();
+    SGModRow *link = SGSearchIdentified(SGPageRow(@"Tab bar & mini player", ^{ return SGRNavbarSettingsPage(); }), @"page.tabbar.redesigned");
+    SGModPage *root = [[SGModPage alloc] initWithTitle:@"Settings" intro:nil sections:@[SGSection(nil, @[link])] footer:nil];
+    root.searchable = YES;
+    UINavigationController *nav = SAPFallbackPageStack(root);
+    nav.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    [owner presentViewController:nav animated:NO completion:nil];
+    HARNESS_AWAIT(root.view.window && !nav.transitionCoordinator);
+    SGSettingsResults *search = SGSettingsSearchField(root);
+    for (NSInteger section = 1; section >= 0; section--) {
+        search.active = YES;
+        if (section == 1) {
+            search.field.text = @"Start page";
+            [search.field sendActionsForControlEvents:UIControlEventEditingChanged];
+        }
+        UITableView *results = search.tableView;
+        HARNESS_AWAIT([results numberOfRowsInSection:section] > 0);
+        layoutFocus = nil;
+        [results.delegate tableView:results didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:section]];
+        HARNESS_AWAIT(nav.topViewController != root && !nav.transitionCoordinator && layoutFocus.window);
+        SGModPage *editor = (id)nav.topViewController;
+        HARNESS_CHECK([editor.tableView.visibleCells containsObject:layoutFocus]);
+        HARNESS_CHECK([((UIListContentConfiguration *)layoutFocus.contentConfiguration).text isEqual:@"Start page"]);
+        UIButton *menu = (id)SGEndWithoutInfo(layoutFocus.accessoryView);
+        HARNESS_CHECK([menu isKindOfClass:UIButton.class] && menu.showsMenuAsPrimaryAction && menu.menu.children.count > 1);
+        if (section == 1) {
+            HARNESS_CHECK(([SGSearchRecents().firstObject isEqual:@[@"page.tabbar.redesigned", @"page.startpage"]]));
+            [nav popViewControllerAnimated:NO];
+            HARNESS_AWAIT(root.view.window && !nav.transitionCoordinator);
+        }
+    }
+    SGModPage *page = (id)nav.topViewController;
+    UITableView *table = page.tableView;
+    NSIndexPath *fade = [NSIndexPath indexPathForRow:0 inSection:3];
+    [table scrollToRowAtIndexPath:fade atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
+    [table layoutIfNeeded];
+    UIListContentConfiguration *before = (id)[table cellForRowAtIndexPath:fade].contentConfiguration;
+    HARNESS_CHECK([before.text isEqual:@"Fade under the bar"] && before.secondaryText.length);
+    NSString *subtitle = before.secondaryText;
+    [page tick];
+    UIListContentConfiguration *after = (id)[table cellForRowAtIndexPath:fade].contentConfiguration;
+    HARNESS_CHECK([after.secondaryText isEqual:subtitle]);
+    SGSearchForgetRecents();
+    puts("PASS navbar search, recent and accessible fade");
+    exit(0);
+}
+
 void SGHarnessRunNavbarPage(SGHarnessChrome *chrome, void (^barChecked)(BOOL on)) {
     UIViewController *owner = (UIViewController *)chrome;
     // What Navbar.x records off Spotify's bar, which the harness does not compile: the mock's tabs.
@@ -244,6 +372,10 @@ void SGHarnessRunNavbarPage(SGHarnessChrome *chrome, void (^barChecked)(BOOL on)
     SGRSetNavbarSplit(@[]);
     SGSetEnabled(SGRKeyNavbar, YES);
     SGSetEnabled(SGRKeyNavbarHideLabels, NO);
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"search-rows"]) {
+        checkNavbarSearch(owner);
+        return;
+    }
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:SGRNavbarSettingsPage()];
     nav.modalPresentationStyle = UIModalPresentationOverFullScreen;
     [owner presentViewController:nav animated:NO completion:nil];
@@ -437,14 +569,14 @@ static void expectOwnSymbol(NSString *moment, UITabBar *bar, UITabBar *preview) 
 
 // stubs.m's SGOpenModSettings: how often a hold opened Mod Settings.
 extern NSUInteger sgHarnessModSettingsOpens;
-extern void SGHarnessHold(UIWindow *window, CGPoint point, NSTimeInterval seconds);
+extern NSString *sgHarnessHeldPlace;
 
 // `symbols hold`: Apple symbols on, the names hidden (main.m) and the tab of the mod's own wearing house, as Home does,
 // drawn as the Music house for Home and the SF Symbol for the custom tab. A finger held on the tab of the mod's own, the bar's last, opens nothing; held on Home,
 // its first, Mod Settings once.
 void SGHarnessOrganizerHold(UITabBar *bar, NSUInteger customIndex, NSUInteger homeIndex) {
     [bar.window layoutIfNeeded];
-    // The tabs' buttons left to right, outside the copy UIKit draws lit under the selection's bubble.
+    // The tabs' buttons in reading order, outside the copy UIKit draws lit under the selection's bubble.
     NSMutableArray<UIView *> *buttons = [NSMutableArray array];
     SGForEachView(bar, ^(UIView *view) {
         if (![view isKindOfClass:UIControl.class] || view == bar) return;
@@ -454,7 +586,8 @@ void SGHarnessOrganizerHold(UITabBar *bar, NSUInteger customIndex, NSUInteger ho
         [buttons addObject:view];
     });
     [buttons sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
-        return [@([a convertPoint:CGPointZero toView:nil].x) compare:@([b convertPoint:CGPointZero toView:nil].x)];
+        NSComparisonResult order = [@([a convertPoint:CGPointZero toView:nil].x) compare:@([b convertPoint:CGPointZero toView:nil].x)];
+        return bar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? -order : order;
     }];
     if (buttons.count != bar.items.count) HARNESS_FAIL(@"symbols hold: %lu buttons for %lu tabs", (unsigned long)buttons.count, (unsigned long)bar.items.count);
     UIWindow *window = bar.window;
@@ -462,6 +595,28 @@ void SGHarnessOrganizerHold(UITabBar *bar, NSUInteger customIndex, NSUInteger ho
         return [button convertPoint:CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds)) toView:nil];
     };
     sgHarnessModSettingsOpens = 0;
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"organizer"]) {
+        NSInteger prior = SGTapPickedOf(@"custom", SGTapHold);
+        SGSetTapAction(@"custom", SGTapHold, SGTapQueue);
+        HARNESS_AWAIT(SGTapActionOf(@"custom", SGTapHold) == SGTapQueue);
+        CGPoint p = middle(buttons[customIndex]);
+        UITouch *touch = SGHarnessTouchDown(window, p);
+        HARNESS_AWAIT(sgHarnessHeldPlace || sgHarnessModSettingsOpens);
+        SGHarnessTouchUp(touch, p);
+        SGSetTapAction(@"custom", SGTapHold, prior);
+        HARNESS_CHECK([sgHarnessHeldPlace isEqual:@"custom"] && sgHarnessModSettingsOpens == 0);
+        HarnessWhen(@"release of duplicate tab", ^BOOL { return ![[bar valueForKey:@"holding"] boolValue]; }, ^{
+            sgHarnessHeldPlace = nil;
+            CGPoint home = middle(buttons[homeIndex]);
+            UITouch *press = SGHarnessTouchDown(window, home);
+            HARNESS_AWAIT(sgHarnessModSettingsOpens || sgHarnessHeldPlace);
+            SGHarnessTouchUp(press, home);
+            HARNESS_CHECK(!sgHarnessHeldPlace && sgHarnessModSettingsOpens == 1);
+            puts("PASS hold on Home only");
+            exit(0);
+        });
+        return;
+    }
     SGHarnessHold(window, middle(buttons[customIndex]), 0.8);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (sgHarnessModSettingsOpens != 0) HARNESS_FAIL(@"symbols hold: a hold on the tab of the mod's own opened Mod Settings");
@@ -512,7 +667,10 @@ void SGHarnessRunSymbols(SGHarnessChrome *chrome) {
         for (UITabBarItem *item in bar.items) if (item.title) HARNESS_FAIL(@"symbols hold: the bar names %@", item.title);
         HARNESS_CHECK(bar.items.firstObject.image && bar.items.lastObject.image);
         HARNESS_CHECK(![png(bar.items.firstObject.image) isEqual:png(bar.items.lastObject.image)]);
-        SGHarnessOrganizerHold(bar, bar.items.count - 1, 0);
+        NSArray *names = [bar.items valueForKey:@"accessibilityLabel"];
+        NSUInteger custom = [names indexOfObject:SGHarnessOwnTabTitle], home = [names indexOfObject:@"Home"];
+        HARNESS_CHECK(custom != NSNotFound && home != NSNotFound);
+        SGHarnessOrganizerHold(bar, custom, home);
         return;
     }
     BOOL on = [args containsObject:@"on"];

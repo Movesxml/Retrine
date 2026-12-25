@@ -17,6 +17,8 @@
 // behind the next result. Leaving the page or a layout with no results releases both stretches and the card.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRPalette.h"
+#import "Redesigned/Kit/SGRHeaderInfo.h"
+#import "Redesigned/Kit/SGRRestingCovers.h"
 #import "Redesigned/Kit/SGRGlass.h"
 #import "Redesigned/Kit/SGRRestyle.h"
 #import "Redesigned/Kit/SGRSideways.h"
@@ -30,6 +32,8 @@ static const CGFloat kWashHeight = 480;
 static const NSUInteger kWashStops = 12;
 // The cover is 48pt; the other images in a result row are small glyphs.
 static const CGFloat kMinimumArtwork = 40;
+// Keep the previous wash through transient placeholders while typing, not for a permanently empty cover.
+static const NSTimeInterval kCoverGraceSeconds = 4.5;
 // A cell taller than this is not a row (a carousel, a card) and takes no top result card and no cover radius.
 static const CGFloat kRowHeight = 96;
 // What the card leaves around the cover at its leading edge, and at its trailing edge.
@@ -108,6 +112,7 @@ static char kCardNatural, kPillNatural;
 @property(nonatomic, strong) SGRSearchCard *card;
 @property(nonatomic) BOOL refreshing;
 @property(nonatomic) BOOL replacing;
+@property(nonatomic) BOOL waitingForCover;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic, strong) SGRSearchWashStretch *lower;
 @property(nonatomic, weak) UIView *header;
@@ -496,7 +501,7 @@ static void fitCard(SGRSearchCard *card) {
     CGRect art = SGFrameIn(cover, row);
     CGRect bounds = row.bounds;
     CGFloat inset = MIN(CGRectGetMinX(art) - CGRectGetMinX(bounds), CGRectGetMaxX(bounds) - CGRectGetMaxX(art)) - kCardPadding;
-    CGRect frame = card.holding ? CGRectInset(bounds, SGRSideMargin, kCardGap) : CGRectInset(bounds, inset, 0);
+    CGRect frame = card.holding ? CGRectInset(cardColumn(bounds), SGRSideMargin, kCardGap) : CGRectInset(bounds, inset, 0);
     if (!CGRectEqualToRect(card.frame, frame)) card.frame = frame;
     alignSave(row, card);
 }
@@ -655,6 +660,7 @@ static void emboldenTitle(SGRSearchCard *card, UILabel *title) {
 static void unstyleCard(SGRSearchWash *wash) {
     SGRSearchCard *card = wash.card;
     if (!card) return;
+    if (card.superview) SGRRestingCoversMoved();
     releaseCard(card);
     restoreTitle(card);
     restoreInks(card);
@@ -704,6 +710,12 @@ static void styleCard(SGRSearchWash *wash, BOOL result) {
     emboldenTitle(card, enlarged ? nil : lines.firstObject);
     if (SGRThemeStyle) themeResultRow(row, nil, card, lines);
     else inkLines(card, lines);
+    SGRRestingCoverNote(row, NO, ^UIImageView *(UIView *view) {
+        SGRSearchWash *owner = objc_getAssociatedObject(view, &kRow);
+        return owner.card.superview == view && [owner.card.cover isDescendantOfView:view] ? (UIImageView *)owner.card.cover : nil;
+    }, ^SGRRestingCover *(UIView *view) {
+        return albumOf((UICollectionViewCell *)view);
+    });
 }
 
 #pragma mark - suggestions
@@ -846,10 +858,11 @@ static void cancelRead(SGRSearchWash *wash) {
     ++wash.generation;
     wash.image = wash.displayedImage;
     wash.replacing = NO;
+    wash.waitingForCover = NO;
 }
 
 static void abandonReplacement(SGRSearchWash *wash) {
-    if (wash.replacing) {
+    if (wash.replacing || wash.waitingForCover) {
         wash.color = nil;
         wash.displayedImage = nil;
         hide(wash);
@@ -875,6 +888,7 @@ static void sample(SGRSearchWash *wash, UIImage *image) {
         abandonReplacement(wash);
         return;
     }
+    wash.waitingForCover = NO;
     if (image == wash.displayedImage) wash.replacing = NO;
     if (wash.image == image) return;
     wash.image = image;
@@ -921,8 +935,17 @@ static void inspect(SGRSearchWash *wash, UICollectionViewCell *row, UIImageView 
         BOOL incoming = wash.refreshing ? image != wash.displayedImage : image == wash.image;
         if (!cover || art == preferred || (cover != preferred && incoming)) cover = art;
     });
-    // Empty placeholders can notify repeatedly before any replacement read starts.
-    if (!cover && waitingForImage && wash.image == wash.displayedImage) return;
+    // A reused row can lose its image without a layout pass. Repeated nil notifications share one deadline.
+    if (!cover && waitingForImage && wash.image == wash.displayedImage) {
+        if (!wash.color || wash.waitingForCover) return;
+        wash.waitingForCover = YES;
+        NSUInteger generation = ++wash.generation;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kCoverGraceSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            SGRSearchWash *current = weak;
+            if (current.waitingForCover && current.generation == generation) abandonReplacement(current);
+        });
+        return;
+    }
     sample(wash, cover.image);
 }
 

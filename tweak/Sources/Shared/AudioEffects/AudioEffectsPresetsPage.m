@@ -84,11 +84,12 @@ enum { kSaveRow, kImportRow, kActionRows };
                       SGL(@"settings.audioeffects.presets.sharing.footer", @"Swipe left on one of yours to share it as a file, and import a file someone sent you to add it to yours. "
                           "A preset names the impulse response, DDC or Liveprog file it uses without carrying it, so send that file along.")]);
     self.tableView.tableFooterView = _footer;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outputsChanged) name:SGAutoEqOutputsChangedNotification object:nil];
 }
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
-    SGFitNote(self.tableView, _footer, 16, 24);
+    SGFitNote(self.tableView, _footer, 8, 24);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -98,7 +99,17 @@ enum { kSaveRow, kImportRow, kActionRows };
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    _mine = userPresetNames();
+    [self outputsChanged];
+}
+
+- (void)outputsChanged {
+    NSArray<NSString *> *names = userPresetNames();
+    if ([names isEqualToArray:_mine]) return;
+    if (_picked.section == 1) {
+        NSUInteger row = [names indexOfObject:_mine[(NSUInteger)_picked.row]];
+        _picked = row == NSNotFound ? nil : [NSIndexPath indexPathForRow:(NSInteger)row inSection:1];
+    }
+    _mine = names;
     [self.tableView reloadData];
 }
 
@@ -134,7 +145,7 @@ enum { kSaveRow, kImportRow, kActionRows };
         if (path.row == kImportRow) {
             SGFillCell(cell, SGL(@"settings.audioeffects.presets.import.title", @"Import preset file…"), SGL(@"settings.audioeffects.presets.import.subtitle", @"A preset someone shared, from Files"), nil, @"tray.and.arrow.down");
         } else {
-            SGFillCell(cell, SGL(@"settings.audioeffects.presets.savecurrent.title", @"Save current settings…"), SGL(@"settings.audioeffects.presets.savecurrent.subtitle", @"Every effect as it is now, under a name"), nil, @"square.and.arrow.down");
+            SGFillActionCell(cell, SGL(@"settings.audioeffects.presets.savecurrent.title", @"Save current settings…"), SGL(@"settings.audioeffects.presets.savecurrent.subtitle", @"Every effect as it is now, under a name"), NO);
         }
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         cell.accessibilityTraits = UIAccessibilityTraitButton;
@@ -186,13 +197,15 @@ enum { kSaveRow, kImportRow, kActionRows };
         handler:^(UIContextualAction *action, UIView *view, void (^done)(BOOL)) {
             SGDSPPresetList *self = weak;
             if (!self) { done(NO); return; }
+            NSUInteger row = [self->_mine indexOfObject:name];
+            if (row == NSNotFound) { done(NO); return; }
             SGDSPDeleteUserPreset(name);
             self->_mine = userPresetNames();
             NSIndexPath *picked = self->_picked;
-            if (picked.section == 1 && picked.row == path.row) self->_picked = nil;
-            else if (picked.section == 1 && picked.row > path.row) self->_picked = [NSIndexPath indexPathForRow:picked.row - 1 inSection:1];
+            if (picked.section == 1 && picked.row == (NSInteger)row) self->_picked = nil;
+            else if (picked.section == 1 && picked.row > (NSInteger)row) self->_picked = [NSIndexPath indexPathForRow:picked.row - 1 inSection:1];
             // The rows under it close up; the last one gives way to the placeholder instead.
-            if (self->_mine.count) [self.tableView deleteRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationAutomatic];
+            if (self->_mine.count) [self.tableView deleteRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:(NSInteger)row inSection:1]] withRowAnimation:UITableViewRowAnimationAutomatic];
             else [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationFade];
             done(YES);
         }];
@@ -389,9 +402,7 @@ enum { kUseRow, kPresetRow, kOutputRows };
     table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     _search = [UISearchBar new];
     _search.placeholder = SGL(@"settings.audioeffects.headphones.search.placeholder", @"Search headphones");
-    _search.searchBarStyle = UISearchBarStyleMinimal;
-    _search.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    _search.keyboardAppearance = UIKeyboardAppearanceDark;
+    SGDressSearchBar(_search);
     _search.delegate = self;
     // The table insets the header to the cards' width; the bar reaches past them by the room it keeps
     // around its field, so the field lines up with the cards.
@@ -411,7 +422,7 @@ enum { kUseRow, kPresetRow, kOutputRows };
         [_search.leadingAnchor constraintEqualToAnchor:_searchHeader.leadingAnchor constant:-8],
         [_search.trailingAnchor constraintEqualToAnchor:_searchHeader.trailingAnchor constant:8],
         [_search.topAnchor constraintEqualToAnchor:_searchHeader.topAnchor constant:kSearchTop],
-        [_search.heightAnchor constraintEqualToConstant:44],
+        [_search.heightAnchor constraintEqualToConstant:SGSearchBarHeight()],
         [_formControl.leadingAnchor constraintEqualToAnchor:_searchHeader.leadingAnchor],
         [_formControl.trailingAnchor constraintEqualToAnchor:_searchHeader.trailingAnchor],
         [_formControl.topAnchor constraintEqualToAnchor:_search.bottomAnchor constant:kFormGap],
@@ -443,8 +454,8 @@ enum { kUseRow, kPresetRow, kOutputRows };
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
-    SGFitNote(self.tableView, _header, 4, 8);
-    SGFitNote(self.tableView, _footer, 16, 24);
+    SGFitNote(self.tableView, _header, 24, 0);
+    SGFitNote(self.tableView, _footer, 8, 24);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -525,7 +536,7 @@ enum { kUseRow, kPresetRow, kOutputRows };
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
-    if (section == SGDSPHeadphoneSearch) return kSearchTop + 44 + kFormGap + kFormHeight + 4;
+    if (section == SGDSPHeadphoneSearch) return kSearchTop + SGSearchBarHeight() + kFormGap + kFormHeight + 4;
     if ([self tableView:table numberOfRowsInSection:section] == 0) return CGFLOAT_MIN;
     return section == SGDSPHeadphoneRemembered ? SGSectionHeaderHeight() : SGSectionGap;
 }
@@ -591,6 +602,7 @@ static UIAction *presetAction(id selection, NSString *title, id current) {
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = SGDequeueCell(table, @"headphone");
     cell.accessoryView = nil;
+    cell.accessibilityValue = cell.accessibilityHint = nil;
     if (path.section == SGDSPHeadphoneOutput && path.row == kPresetRow) {
         SGFillCell(cell, SGL(@"settings.audioeffects.preset.title", @"Preset"),
                    [NSString stringWithFormat:SGL(@"settings.audioeffects.headphones.preset.subtitle.format", @"Applied while %@ plays"), SGAutoEqOutputName()], nil, nil);
@@ -607,7 +619,7 @@ static UIAction *presetAction(id selection, NSString *title, id current) {
                    remembered ? [NSString stringWithFormat:SGL(@"settings.audioeffects.headphones.whileplays.format", @"%@ while it plays"), current] : [NSString stringWithFormat:SGL(@"settings.audioeffects.headphones.rememberfor.format", @"Remember %@ for this output"), current], nil, nil);
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         UISwitch *toggle = [UISwitch new];
-        toggle.onTintColor = SGGreen();
+        toggle.onTintColor = SGAccentFill();
         toggle.on = remembered;
         [toggle addTarget:self action:@selector(useToggled:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
@@ -625,13 +637,11 @@ static UIAction *presetAction(id selection, NSString *title, id current) {
         cell.accessibilityHint = SGL(@"settings.audioeffects.headphones.swipehint", @"Swipe left to remove");
         return cell;
     }
-    cell.accessibilityHint = nil;
     if (path.section == SGDSPHeadphoneMessage) {
         SGFillCell(cell, _message, nil, _failed ? SGRed() : SGGrey(), _failed ? @"exclamationmark.triangle.fill" : nil);
         cell.selectionStyle = _failed ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
         return cell;
     }
-    cell.accessibilityValue = nil;
     if (path.section == SGDSPHeadphoneNone) {
         SGFillCell(cell, SGL(@"settings.audioeffects.headphones.none", @"None"), nil, nil, nil);
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;

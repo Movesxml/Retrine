@@ -1172,8 +1172,18 @@ static void checkCompactCard(UIWindow *window) {
     CGFloat white, alpha;
     HARNESS_CHECK([labels.artists.textColor getWhite:&white alpha:&alpha] && white == 1 && alpha >= .82);
     if ([sg_cardGlass isKindOfClass:UIVisualEffectView.class] && ![sg_cardGlass conformsToProtocol:@protocol(SGAdaptiveGlass)]) {
-        UIColor *shade = ((UIVisualEffectView *)sg_cardGlass).contentView.backgroundColor;
-        HARNESS_CHECK([shade getWhite:&white alpha:&alpha] && white == 0 && fabs(alpha - .45) < .001);
+        [sg_cardGlass layoutIfNeeded];
+        UIView *content = ((UIVisualEffectView *)sg_cardGlass).contentView;
+        HARNESS_CHECK([content.backgroundColor getWhite:&white alpha:&alpha] && white == 0 && fabs(alpha - .45) < .001);
+        BarPixel pixels[48][360] = {0};
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef context = CGBitmapContextCreate(pixels, 360, 48, 8, sizeof(pixels[0]), space,
+                                                    kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        [content.layer renderInContext:context];
+        CGContextRelease(context);
+        CGColorSpaceRelease(space);
+        HARNESS_CHECK(pixels[24][180].a);
+        HARNESS_CHECK(!pixels[2][2].a && !pixels[2][357].a && !pixels[45][2].a && !pixels[45][357].a);
     }
     CGRect art = SGRNowPlayingArtworkFrameIn(container.view, &radius);
     HARNESS_CHECK(CGRectEqualToRect(art, CGRectMake(12, 12, 32, 32)) && radius == 8);
@@ -1526,6 +1536,7 @@ static void runSplits(void) {
     expect(@"dotted, device line, hidden artists empty", makePage(@"Rock • Roll • The Band", @"", YES, nil), @"Rock • Roll", @"The Band");
     expect(@"dotted, device line, hidden artists", makePage(@"Rock • Roll • The Band", @"The Band", YES, nil), @"Rock • Roll", @"The Band");
     expect(@"dotted, no device line", makePage(@"Rock • Roll", nil, NO, @"The Band"), @"Rock • Roll", @"The Band");
+    expect(@"unknown track, dotted title over artists", makePage(@"Side • B", nil, NO, @"Guest"), @"Side • B", @"Guest");
 
     // The page of a neighbor in the pager, not the current track: a track to come and one played.
     expect(@"played neighbor", makePage(@"Back • Again • Looper", @"", YES, nil), @"Back • Again", @"Looper");

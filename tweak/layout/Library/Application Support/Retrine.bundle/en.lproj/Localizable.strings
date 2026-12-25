@@ -2395,6 +2395,7 @@
 "settings.lyrics.types.words" = "Word synced only";
 "settings.lyrics.use_beside_eevee.subtitle" = "Only if EeveeSpotify's lyrics are really off";
 "settings.lyrics.use_beside_eevee.title" = "Use these sources anyway";
+"settings.lyrics.written_by" = "Written By: %@";
 
 "settings.lyricslook.adjust.a11y" = "Adjust";
 "settings.lyricslook.adjust.hint.a11y" = "Opens the sliders";

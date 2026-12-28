@@ -3031,6 +3031,7 @@
 "settings.lyrics.use_beside_eevee.subtitle" = "Solo se i testi di EeveeSpotify sono davvero disattivi";
 "settings.lyrics.use_beside_eevee.title" = "Usa comunque queste fonti";
 "settings.lyrics.while_open" = "Mentre il testo è aperto";
+"settings.lyrics.written_by" = "Testo di: %@";
 
 "settings.lyricslook.adjust" = "Regola stile";
 "settings.lyricslook.adjust.a11y" = "Regola";

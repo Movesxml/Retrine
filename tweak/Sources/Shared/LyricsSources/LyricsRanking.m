@@ -1,5 +1,6 @@
 #import "Core/SGLog.h"
 #import "LyricsWalk.h"
+#import "LyricsWriters.h"
 #import "Shared/Lyrics/LyricsStore.h"
 #import "Shared/LocalFiles/LocalLyrics.h"
 
@@ -184,6 +185,7 @@ static BOOL mergeReply(SGLyricsWalk *walk, SGLyricsProvider *provider, SGLyricsR
         fresh = pick ? SGLyricsPickedSnapshot(fresh) : SGLyricsSnapshot(fresh);
         if (!fresh.provider) fresh.provider = provider.name;
         if (!walk.offline) SGLyricsNoteCredit(fresh);
+        if (fresh.lyricists.count) SGLyricsNoteWriters(query.trackID, fresh.lyricists);
         walk.merged = fresh;
         fresh.lineSource = fresh.pageSource = provider.key;
         walk.pickedAnswered = pick;
@@ -238,6 +240,8 @@ static BOOL mergeReply(SGLyricsWalk *walk, SGLyricsProvider *provider, SGLyricsR
         merged.provider = fresh.provider ?: provider.name;
         merged.creditLinks = fresh.creditLinks;
         merged.creditRequired = fresh.creditRequired;
+        if (fresh.lyricists.count) merged.lyricists = fresh.lyricists;
+        if (fresh.lyricists.count) SGLyricsNoteWriters(query.trackID, fresh.lyricists);
         merged.fetchedAt = fresh.fetchedAt;
         merged.cachePolicy = fresh.cachePolicy;
     }
@@ -254,6 +258,8 @@ static BOOL mergeReply(SGLyricsWalk *walk, SGLyricsProvider *provider, SGLyricsR
             merged.cleanedBy = fresh.cleanedBy;
         }
         merged.pageProvider = fresh.provider ?: provider.name;
+        if (fresh.lyricists.count) merged.lyricists = fresh.lyricists;
+        if (fresh.lyricists.count) SGLyricsNoteWriters(query.trackID, fresh.lyricists);
     }
     return SGLyricsCurrentWalk(walk);
 }

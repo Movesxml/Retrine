@@ -12,6 +12,7 @@
 #import "LyricsSourceState.h"
 #import "LyricsWalk.h"
 #import "LyricsWords.h"
+#import "LyricsWriters.h"
 #import "Shared/LyricsSources/LyricsCache.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/Lyrics/LyricsStore.h"
@@ -443,6 +444,8 @@ static BOOL onlyUpNext(NSArray<SGLyricsInterest *> *owners) {
 static void keepWalkAnswer(NSString *track, id answer) {
     sg_kept[track] = answer;
     if ([answer isKindOfClass:SGLyricsResult.class]) {
+        SGLyricsResult *result = answer;
+        if (result.lyricists.count) SGLyricsNoteWriters(track, result.lyricists);
         SGLyricsUseWords(track, answer);
         if (!onlyUpNext(sg_waiting[track] ?: sg_walks[track].waiting)) SGLyricsFillWords(track, answer, sg_walks[track]);
     }

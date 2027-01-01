@@ -11,6 +11,14 @@ static UIFont *writersAccessibilityFont(UIFontMetrics *metrics, SEL selector, UI
     return ((UIFont *(*)(id, SEL, UIFont *, CGFloat, UITraitCollection *))systemWritersFont)(metrics, selector, font, most, traits);
 }
 
+// What the page itself says about a view being read, which UIKit's getter does not tell from its own default.
+static IMP systemSetElement;
+static NSMapTable<id, NSNumber *> *writersOwnElement;
+static void writersSetElement(id view, SEL selector, BOOL element) {
+    [writersOwnElement setObject:@(element) forKey:view];
+    ((void (*)(id, SEL, BOOL))systemSetElement)(view, selector, element);
+}
+
 static void writersChecks(UIWindow *window) {
     extern id SGPlayerState(void);
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -25,6 +33,9 @@ static void writersChecks(UIWindow *window) {
     UIViewController *root = [UIViewController new];
     window.rootViewController = root;
     [window makeKeyAndVisible];
+    writersOwnElement = [NSMapTable weakToStrongObjectsMapTable];
+    Method setElement = class_getInstanceMethod(UILabel.class, @selector(setIsAccessibilityElement:));
+    systemSetElement = method_setImplementation(setElement, (IMP)writersSetElement);
     SGRKaraokeView *view = [[SGRKaraokeView alloc] initWithFrame:CGRectMake(0, 0, 390, 600)];
     view.traitOverrides.displayScale = 2;
     view.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryLarge;
@@ -103,8 +114,14 @@ static void writersChecks(UIWindow *window) {
     [view followSong];
     check(lit() && !scroll.contentOffset.y, @"following the song again lights them");
     NSArray *elements = view.accessibilityElements;
+    // UIKit has a label read its text only once a screen reader or automation has turned accessibility on in the
+    // process. Until then the row must answer as any label does, with nothing of its own keeping it silent.
+    UILabel *plain = [UILabel new];
+    plain.text = @"Lyrics by Ada Writer";
+    NSNumber *own = [writersOwnElement objectForKey:names];
+    BOOL readable = own ? own.boolValue : names.isAccessibilityElement == plain.isAccessibilityElement;
     check(read() && [elements indexOfObject:names] == [elements indexOfObject:row(1)] + 1 &&
-          [names.accessibilityLabel isEqual:@"Lyrics by Ada Writer"] && names.isAccessibilityElement &&
+          [names.accessibilityLabel ?: names.text isEqual:plain.text] && readable &&
           (names.accessibilityTraits & UIAccessibilityTraitStaticText), @"VoiceOver reads the lyricists after the last line");
 
     NSMutableArray *many = [NSMutableArray array];
@@ -160,6 +177,7 @@ static void writersChecks(UIWindow *window) {
     check(!names.hidden && !read(), @"VoiceOver is not offered lyricists many lines below the page");
 
     [view removeFromSuperview];
+    method_setImplementation(setElement, systemSetElement);
     length(0);
     SGHarnessReducedMotion = SGHarnessContrast = SGHarnessTransparency = nil;
     for (NSString *key in keys) {

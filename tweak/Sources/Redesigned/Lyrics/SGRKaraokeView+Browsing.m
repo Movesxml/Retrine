@@ -163,6 +163,7 @@ static const NSTimeInterval kBrowseHold = 3;   // after scrolling by hand, how l
     _syncingSung = YES;
     if (_tops.count) [self arrangeAt:now glide:NO];
     _browsing = NO;
+    [self emphasizeWritersAt:now];
     _pinnedVerse = nil;
     _browseRevealed = nil;
     [self updateBrowseTime];

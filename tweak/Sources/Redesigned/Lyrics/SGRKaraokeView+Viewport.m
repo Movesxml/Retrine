@@ -3,11 +3,12 @@
 #import "WordStudy.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Redesigned/Kit/SGRTokens.h"
-#import "Core/SGLocalize.h"
 
 static const CGFloat kDimScale = 0.98;
 static const NSTimeInterval kPlacementSeconds = 0.9, kCascadeStepSeconds = 0.05, kCascadeMaxSeconds = 0.3;
 static const NSTimeInterval kReturnAdjustmentSeconds = 0.3;
+// The lyricists' size against the lyrics', as Apple Music's, and the most Dynamic Type grows it to: still under a line's.
+static const CGFloat kWritersShare = 2.0 / 3, kWritersMostShare = 0.9;
 // Lines get views this far outside the visible part, in screen heights: half a screen above it
 // and below, and a quarter more before a view is let go. Every view held is one more for the window
 // to take in and let go when the lyrics come up; a line comes into view about once in three seconds,
@@ -389,7 +390,7 @@ static void shortenCascade(CALayer *layer, CFTimeInterval time, NSTimeInterval b
     CGFloat anchor = _browsing ? _browseAnchor : [self restingAnchor];
     NSInteger openBreak = _browsing ? _browseBreak : _openBreak;
     CGFloat bottom = anchor + [self effectiveTopOfLine:_tops.count] - _focusTop + (openBreak >= 0 ? [self breakRoom] : 0);
-    if (_writersText.length) bottom = MAX(bottom, CGRectGetMaxY(_writers.frame));
+    if (_writers.text.length) bottom = MAX(bottom, CGRectGetMaxY(_writers.frame));
     if (_credit.text.length) bottom = MAX(bottom, CGRectGetMaxY(_credit.frame));
     // A retained mic can overlap the opaque region, but never the last line or credit at full scroll.
     CGFloat visibleBottom = MIN(height * [_fade.locations[2] doubleValue], height - _micScrollClearance);
@@ -399,6 +400,11 @@ static void shortenCascade(CALayer *layer, CFTimeInterval time, NSTimeInterval b
         // Shrinking an edge verse must not let UIKit clamp away the baseline we just restored.
         topInset = MAX(topInset, -_pinnedOffset);
         bottomInset = MAX(bottomInset, _pinnedOffset + _scroll.bounds.size.height - _scroll.contentSize.height);
+    }
+    if (_browsing && _writers.text.length) {
+        // Shorter names replacing the ones shown must not let UIKit pull back a page scrolled down to them.
+        CGFloat used = _scroll.contentOffset.y + _scroll.bounds.size.height - _scroll.contentSize.height;
+        bottomInset = MAX(bottomInset, MIN(_scroll.contentInset.bottom, used));
     }
     _scroll.contentInset = UIEdgeInsetsMake(topInset, 0, bottomInset, 0);
 }
@@ -411,12 +417,15 @@ static void shortenCascade(CALayer *layer, CFTimeInterval time, NSTimeInterval b
     NSInteger openBreak = _browsing ? _browseBreak : _openBreak;
     CGFloat width = MAX(self.bounds.size.width - 2 * _margin, 0);
     CGFloat top = anchor + [self effectiveTopOfLine:_tops.count] - _focusTop + (openBreak >= 0 ? [self breakRoom] : 0) + kCreditGap;
-    if (_writersText.length) {
-        CGSize size = [_writers sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
-        CGRect frame = CGRectMake(_margin, top, MIN(ceil(size.width), width), ceil(size.height));
+    if (_writers.text.length) {
+        // In the last line's column, against its edge.
+        CGFloat column = MAX([self lineWidth], 0);
+        CGSize size = [_writers sizeThatFits:CGSizeMake(column, CGFLOAT_MAX)];
+        CGFloat fitted = MIN(ceil(size.width), column);
+        CGFloat left = _writers.textAlignment == NSTextAlignmentRight ? _builtWidth - _margin - fitted : _margin;
+        CGRect frame = CGRectMake(left, top, fitted, ceil(size.height));
         if (!CGRectEqualToRect(_writers.frame, frame)) {
-            // Apple Music's credits row shares the last lyric row's stagger target and spring; it
-            // does not add a step of its own. Use the same delay that placeLine gives that row.
+            // It moves with the last line, as Apple Music's does, a step of its own left out.
             NSInteger below = (NSInteger)_tops.count - 1 - _focus;
             NSTimeInterval delay = below > 0 ? MIN(kCascadeMaxSeconds, below * kCascadeStepSeconds) : 0;
             placeInCascade(_writers.hidden ? 0 : budget, delay, _style.look.lineTrail, ^{ self->_writers.frame = frame; });
@@ -484,11 +493,7 @@ static NSString *breakName(NSInteger line, NSArray<SGKaraokeLine *> *lines) {
     NSInteger sung[kMostSung], focus, openBreak;
     NSUInteger previous = _cursor;
     NSUInteger count = [self sungAt:now into:sung focus:&focus openBreak:&openBreak];
-    BOOL writersFocus = !_plain && !_browsing && _lastSungEnd > 0 && now >= _lastSungEnd && _writersText.length > 0;
-    if (writersFocus != _creditsFocused) {
-        _creditsFocused = writersFocus;
-        [self applyWritersAppearanceAnimated:YES];
-    }
+    [self emphasizeWritersAt:now];
     BOOL tap = glide && !_sample;
     if (tap || focus != _focus || openBreak != _openBreak) _tapGlide = tap;
     else if (!_tapGlide && _clockRate > _cascadeRate && !_browsing && !reduceLyricsScrollMotion()) {
@@ -539,62 +544,65 @@ static NSString *breakName(NSInteger line, NSArray<SGKaraokeLine *> *lines) {
     }
 }
 
-#pragma mark - the writers after the last line
+#pragma mark - the lyricists after the last line
 
-static NSString *writerCreditText(NSArray<NSString *> *names) {
-    NSString *joined = SGLyricsWritersJoined(names, SGLanguage());
-    if (!joined.length) return nil;
-    return [NSString stringWithFormat:SGL(@"settings.lyrics.written_by", @"Written By: %@"), joined];
+// The one rule for the row taking over from the last line: once the singing is over, and never from under a page
+// scrolled by hand. Plain lyrics have every line lit, this one with them.
+- (BOOL)writersLeadAt:(double)now {
+    return _plain || (!_browsing && _writers.text.length && now >= [self singingEnd]);
 }
 
-- (void)applyWritersAppearanceAnimated:(BOOL)animated {
-    if (!_writers) return;
-    CGFloat alpha = (_plain || _creditsFocused) ? 0.85 : 0.55;
-    if (fabs(_writers.alpha - alpha) < 0.001) return;
-    void (^change)(void) = ^{ self->_writers.alpha = alpha; };
-    if (animated && !SGRReduceMotion() && UIView.areAnimationsEnabled) {
-        [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionBeginFromCurrentState |
-            UIViewAnimationOptionCurveEaseOut animations:change completion:nil];
-    } else change();
+- (void)emphasizeWritersAt:(double)now {
+    BOOL lit = [self writersLeadAt:now];
+    if (lit == _writersLit) return;
+    _writersLit = lit;
+    if (!_writers.hidden && !SGRReduceMotion() && UIView.areAnimationsEnabled) {
+        CATransition *fade = [CATransition animation];
+        fade.type = kCATransitionFade;
+        fade.duration = SGRCrossfade;
+        [_writers.layer addAnimation:fade forKey:@"emphasis"];
+    }
+    [self styleWriters];
 }
 
+// Font, ink and edge after the last line's, in the style the lines were laid out in.
+- (void)styleWriters {
+    if (!_tops.count || !_lines.count) return;
+    SGKaraokeLine *last = [self shownLine:_lines.count - 1];
+    CGFloat lyrics = _style.lyrics.pointSize, points = MAX(kCreditSize, round(lyrics * kWritersShare));
+    _writers.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleCaption1]
+        scaledFontForFont:[_style.lyrics fontWithSize:points] maximumPointSize:MAX(points, lyrics * kWritersMostShare)
+        compatibleWithTraitCollection:self.traitCollection];
+    _writers.textColor = SGRKaraokeLineInk(last, _style, _writersLit);
+    _writers.textAlignment = alignsRight(last) ? NSTextAlignmentRight : NSTextAlignmentLeft;
+}
+
+// To VoiceOver the row comes and goes with the lines around it, which have views only in and near sight.
+- (BOOL)writersInSight {
+    CGRect sight = CGRectInset(_scroll.bounds, 0, -kSightAhead * _scroll.bounds.size.height);
+    return !_writers.hidden && CGRectIntersectsRect(sight, _writers.frame);
+}
+
+// Names arriving move the credit and the scroll extent alone: placing the lines again would cut their springs short.
 - (void)setWriterNames:(NSArray<NSString *> *)names {
-    NSString *text = writerCreditText(names);
-    if (text == _writersText || [text isEqualToString:_writersText]) return;
-    _writersText = [text copy];
-    _writers.text = _writersText;
-    _writers.hidden = !_showing || !_writersText.length;
-    if (!_writersText.length) _creditsFocused = NO;
-    [self applyWritersAppearanceAnimated:NO];
+    NSString *joined = SGLyricsWritersJoined(names, SGLanguage());
+    NSString *text = joined.length ? [NSString stringWithFormat:SGL(@"settings.lyrics.written_by", @"Lyrics by %@"), joined] : nil;
+    if (text == _writers.text || [text isEqualToString:_writers.text]) return;
+    _writers.text = text;
+    _writers.hidden = !_showing || !text.length;
     if (!SGViewForegroundActive(self)) {
-        _pendingRestyle = YES;
+        _pendingCreditStyle = YES;
         _pendingLayout = YES;
         return;
     }
-    if (!_tops.count || !_lines.count) return;
-    if (_plain) {
-        _arrangement++;
-        _sightOffset = -CGFLOAT_MAX;
-        [self placeLinesWithBudget:0];
-        return;
-    }
-    // Only the credit and the credits inset change when names arrive. Do not re-place the lyric
-    // rows (that would cancel their running springs) or change the focus merely because the row
-    // was just learned. After the last line the last lyric stays the anchor; the writers join it
-    // underneath without a jump to a writers-only page.
-    BOOL writersFocus = !_browsing && _lastSungEnd > 0 && [self clockMs] >= _lastSungEnd;
-    if (writersFocus != _creditsFocused) {
-        _creditsFocused = writersFocus;
-        [self applyWritersAppearanceAnimated:YES];
-    }
+    if (text && _tops.count) _writersLit = [self writersLeadAt:_plain ? 0 : [self clockMs]];
+    [self styleWriters];
     [self placeCreditWithBudget:0];
     [self updateScrollExtent];
 }
 
 - (void)refreshWritersForTrack:(NSString *)track {
-    if (_sample || !track.length) return;
-    BOOL changed = !(_writersTrack == track || [track isEqualToString:_writersTrack]);
-    if (!changed) return;
+    if (_sample || !track.length || [track isEqualToString:_writersTrack]) return;
     _writersTrack = [track copy];
     [self setWriterNames:SGLyricsWritersFor(track)];
     SGLyricsRequestWriters(track);

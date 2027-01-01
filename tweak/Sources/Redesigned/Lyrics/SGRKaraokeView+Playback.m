@@ -37,8 +37,6 @@ static int compareVoiceEvents(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static SPTPlayerState *lyricsPlayerState(void);
-
 @implementation SGRKaraokeView (Playback)
 
 // The player opens and closes in animations that run at 120 Hz, and while a display link asked
@@ -237,6 +235,14 @@ static NSInteger plainRestPosition(SPTPlayerState *state) {
     return _sample ?: SGKaraokeLinesForTrack(track);
 }
 
+// Whether a line is sung: numbers and symbols are, a rest's notes are not. SGRLyricsHasWords asks for letters,
+// since only those are translated.
+static BOOL isSung(SGKaraokeLine *line) {
+    NSString *text = [SGKaraokeLineText(line) stringByTrimmingCharactersInSet:
+        [NSCharacterSet characterSetWithCharactersInString:@" ♩♪♫♬"]];
+    return !SGKaraokeIsBreak(text) || (line.backing && isSung(line.backing));
+}
+
 // When each line is sung and where the breaks are, worked out once per song for the frames to read.
 - (void)timeLines {
     free(_boundaries);
@@ -252,8 +258,6 @@ static NSInteger plainRestPosition(SPTPlayerState *state) {
     [self cancelAwakeDeadline];
     if (_plain && !plain) [self stir];
     _plain = plain;
-    if (plain) _creditsFocused = NO;
-    [self applyWritersAppearanceAnimated:NO];
     if (!_sample) {
         NSMutableArray<NSString *> *before = [NSMutableArray arrayWithCapacity:count];
         for (SGKaraokeLine *line in _lines) [before addObject:[line.translation copy] ?: @""];
@@ -277,9 +281,7 @@ static NSInteger plainRestPosition(SPTPlayerState *state) {
     [self analyzeLanguage];
     if (!_sample) [self takeSavedAI];
     NSInteger sungTo = 0;   // the top of the song counts as where the singing before the first line ends
-    NSInteger lastSungEnd = 0;
-    NSInteger lastWordedStart = 0;
-    BOOL sawWords = NO;
+    _lastSungStart = _sungEnd = 0;
     SGRVoiceEvent *events = calloc(2 * count + 1, sizeof(SGRVoiceEvent));
     NSUInteger used = 0;
     for (NSUInteger i = 0; i < count; i++) {
@@ -291,27 +293,13 @@ static NSInteger plainRestPosition(SPTPlayerState *state) {
         sungTo = MAX(sungTo, end);
         _hasSpoken = _hasSpoken || line.pronunciation || line.backing.pronunciation;
         _hasNotes = _hasNotes || line.note.length;
-        if (SGRLyricsHasWords(line) || (line.backing && SGRLyricsHasWords(line.backing))) {
-            sawWords = YES;
-            lastWordedStart = MAX(lastWordedStart, line.start);
-            if (end > line.start) lastSungEnd = MAX(lastSungEnd, end);
+        if (isSung(line)) {
+            _lastSungStart = MAX(_lastSungStart, line.start);
+            if (end > line.start) _sungEnd = MAX(_sungEnd, end);
         }
     }
-    // Line-timed LRC leaves the final line with no end (start + a zero gap). Using the previous
-    // line's end there would hand focus to the writers as the final line starts and stop its
-    // karaoke animation. Fall back to the track end, which is where that open final line closes.
-    if (sawWords && lastSungEnd <= lastWordedStart) {
-        NSInteger durationMs = 0;
-        if (_sample) durationMs = (NSInteger)llround(_sampleLength);
-        else {
-            SPTPlayerState *state = lyricsPlayerState();
-            if ([state respondsToSelector:@selector(duration)] && state.duration > 0)
-                durationMs = (NSInteger)llround(state.duration * 1000);
-        }
-        NSInteger trackEnd = durationMs > 0 ? durationMs - SGKaraokeDelayMs() : 0;
-        lastSungEnd = trackEnd > lastWordedStart ? trackEnd : 0;
-    }
-    _lastSungEnd = lastSungEnd;
+    // A last line timed only by its start leaves the end of the one before it, which is not where the singing stops.
+    if (_sungEnd <= _lastSungStart) _sungEnd = 0;
     qsort(events, used, sizeof(*events), compareVoiceEvents);
     NSMutableIndexSet *active = [NSMutableIndexSet indexSet];
     NSInteger last = -1;
@@ -342,6 +330,17 @@ static SPTPlayerState *lyricsPlayerState(void) {
     if (state) return state;
     id player = SGKaraokePlayer();
     return [player respondsToSelector:@selector(state)] ? [(id<SPTPlayer>)player state] : nil;
+}
+
+// Where the singing stops, on the lyrics' clock. A last line with no end of its own closes with the song, worked out
+// as it is asked for: the offset can change under it, and the player can name a song before it knows its length.
+- (double)singingEnd {
+    if (_sungEnd) return _sungEnd;
+    SPTPlayerState *state = lyricsPlayerState();
+    if (![state respondsToSelector:@selector(duration)] || state.duration <= 0 ||
+        ![SGKaraokePlayingTrack() isEqualToString:_track]) return INFINITY;
+    double end = state.duration * 1000 - SGKaraokeDelayMs();
+    return end > _lastSungStart ? end : INFINITY;   // a length short of the last line is another song's
 }
 
 // The player's position run on by the frame times the display will show and eased toward each new

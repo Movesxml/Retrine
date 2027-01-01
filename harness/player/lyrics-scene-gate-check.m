@@ -393,7 +393,6 @@ NSArray *SGLyricsCreditLinks(NSString *text) { return nil; }
 void SGLyricsOpenCreditLinks(NSArray *links, UIView *from) {}
 NSArray<NSString *> *SGLyricsWritersFor(NSString *trackID) { return nil; }
 NSString *SGLyricsWritersJoined(NSArray<NSString *> *names, NSString *language) { return nil; }
-void SGLyricsNoteWriters(NSString *trackID, NSArray<NSString *> *names) {}
 void SGLyricsRequestWriters(NSString *trackID) {}
 NSNotificationName const SGLyricsWritersDidChangeNotification = @"harness.lyricsWriters";
 NSString *SGLyricsSongName(NSString *trackID) { return @"Song"; }

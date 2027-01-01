@@ -88,6 +88,7 @@ NSNotificationName const SGRKaraokeLoadingDidChange = @"spotifyglass.karaoke.loa
     _scroll.delegate = self;
     [self addSubview:_scroll];
     _credit = [[SGRCreditLabel alloc] initWithFrame:CGRectZero];
+    [self refreshCreditStyle];
     _credit.adjustsFontForContentSizeCategory = YES;
     _credit.hidden = YES;
     _credit.numberOfLines = 2;
@@ -101,15 +102,9 @@ NSNotificationName const SGRKaraokeLoadingDidChange = @"spotifyglass.karaoke.loa
         SGLyricsOpenCreditLinks(page->_creditLinks, page->_credit);
         return YES;
     };
-    _writers = [[SGRCreditLabel alloc] initWithFrame:CGRectZero];
-    _writers.adjustsFontForContentSizeCategory = YES;
+    _writers = [UILabel new];
     _writers.hidden = YES;
     _writers.numberOfLines = 0;
-    _writers.userInteractionEnabled = NO;
-    // Until the last line ends the credit stays brighter than the waiting (30%) lyric words:
-    // secondary white at 55% is about 36% white, while the focused credit is 85%.
-    _writers.alpha = 0.55;
-    [self refreshCreditStyle];
     [_scroll addSubview:_writers];
     for (NSNotificationName name in @[UIContentSizeCategoryDidChangeNotification, UIAccessibilityDarkerSystemColorsStatusDidChangeNotification])
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(creditStyleChanged) name:name object:nil];
@@ -225,13 +220,9 @@ NSNotificationName const SGRKaraokeLoadingDidChange = @"spotifyglass.karaoke.loa
     _credit.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleCaption1]
         scaledFontForFont:[UIFont systemFontOfSize:kCreditSize weight:UIFontWeightSemibold] maximumPointSize:17];
     _credit.textColor = SGRSecondary();
-    // Apple Music's writer credit reads as a smaller lyric line, not as a tiny caption:
-    // in the reference capture its glyphs are about two thirds of the lyric size.
-    CGFloat writerSize = MAX(kCreditSize, round(_fontSize * 2 / 3));
-    CGFloat writerMax = MAX(17, round(writerSize * 1.35));
-    _writers.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleCaption1]
-        scaledFontForFont:[UIFont systemFontOfSize:writerSize weight:UIFontWeightSemibold] maximumPointSize:writerMax];
-    _writers.textColor = SGRSecondary();
+    [self styleWriters];
+    [self placeCreditWithBudget:0];
+    [self updateScrollExtent];
 }
 
 - (void)creditStyleChanged {
@@ -480,6 +471,7 @@ NSNotificationName const SGRKaraokeLoadingDidChange = @"spotifyglass.karaoke.loa
     if (widthChanged) [self dropMeasuredLines];
     NSArray<SGKaraokeLine *> *linesBefore = _lines;
     _clockTime = 0;
+    _writersTrack = nil;   // a lookup that failed is asked again as the page comes back
     [self tick];
     BOOL trackReloaded = (_lines != linesBefore);
     if (detached) {
@@ -717,8 +709,8 @@ static char kTranslationCoverContext;
     _reconciled = _waiting = _coming = nil;
     _builtWidth = 0;
     _writersTrack = nil;
-    [self creditTo:nil];
     [self setWriterNames:nil];
+    [self creditTo:nil];
     [self dropMeasuredLines];
     [self offerExtras];
 }
@@ -783,8 +775,7 @@ static char kTranslationCoverContext;
 
 - (void)placeStudy {
     if (!_study && !_plain && _sungCount && _focus >= 0 && !_detached && SGFlag(SGRKeyLyricsStudy, NO)) {
-        SGKaraokeLine *line = _focus >= 0 && _focus < (NSInteger)_tops.count ? [self shownLine:_focus] : nil;
-        if (!line) return;
+        SGKaraokeLine *line = [self shownLine:_focus];
         _study = [[SGRWordStudy alloc] initWithLine:line index:_focus style:_style width:_builtWidth - 2 * _margin
                                                size:_fontSize preview:_sample != nil];
         if (!_study) return;
@@ -841,7 +832,7 @@ static char kTranslationCoverContext;
         if (line.meaningBubble) [elements addObject:line.meaningBubble];
         if (_study && key.integerValue == _study.index) [elements addObject:_study];
     }
-    if (!_writers.hidden) [elements addObject:_writers];
+    if ([self writersInSight]) [elements addObject:_writers];
     if (cornerControlShown(_extrasBox)) [elements addObject:_extrasBox];
     if (cornerControlShown(_rotateBox)) [elements addObject:_rotateBox];
     if (_status.showsNote && _statusBox.alpha > 0) [elements addObject:_status];
@@ -880,7 +871,7 @@ static char kTranslationCoverContext;
         [_scroll.layer addAnimation:come forKey:@"come"];
     }
     _credit.hidden = !showing || !_credit.text.length;
-    _writers.hidden = !showing || !_writersText.length;
+    _writers.hidden = !showing || !_writers.text.length;
     [self syncSiblings];
 }
 

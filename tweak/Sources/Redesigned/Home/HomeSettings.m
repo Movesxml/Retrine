@@ -2,6 +2,7 @@
 // one switch per shelf Home has shown lately (HomeShelves.m). Startup options still need a restart.
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
+#import "Settings/SGPageStyle.h"
 #import "Settings/SGMotion.h"
 #import "Redesigned/Kit/SGRTokens.h"
 #import "Redesigned/Kit/SGRPalette.h"
@@ -32,6 +33,7 @@ static const NSUInteger kUnnamedShelves = 2, kCoversPerShelf = 2;
 @interface SGRTopPickMiniature : UIView
 @property (nonatomic, strong) UIImageView *cover;
 @property (nonatomic, strong) UIView *bar, *detail, *record, *back, *middle, *shade;
+@property (nonatomic) BOOL colored;   // on its cover's color, dark in every theme
 @end
 
 @implementation SGRTopPickMiniature
@@ -61,7 +63,8 @@ static const NSUInteger kUnnamedShelves = 2, kCoversPerShelf = 2;
     _back.hidden = _middle.hidden = !stack;
     _record.hidden = _detail.hidden = !sleeve;
     _shade.hidden = !poster;
-    _bar.backgroundColor = poster ? UIColor.whiteColor : SGRPrimary();
+    _bar.backgroundColor = poster || _colored ? UIColor.whiteColor : SGRPrimary();
+    _detail.backgroundColor = _colored ? SGRStockSecondary() : SGRSecondary();
     _cover.layer.cornerRadius = stack || sleeve ? pad : 0;
     if (sleeve) {
         CGFloat art = h * 0.7, inset = w * 0.12;
@@ -87,8 +90,7 @@ static const NSUInteger kUnnamedShelves = 2, kCoversPerShelf = 2;
 // Home from the top: the title, Top picks, the shortcuts, the DJ, the song suggestions and previews while they are
 // asked for, then the shelves Home has shown lately, each gone while switched off and the one Top picks draws moved
 // up into it; the tab bar over the foot.
-static SGRPagePreview *homePreview(NSArray<NSString *> *shelves, NSDictionary<NSString *, NSString *> *names) {
-    SGRPagePreview *card = [[SGRPagePreview alloc] initWithLabel:SGL(@"settings.home.preview.a11y", @"Preview of Home")];
+static void buildHome(SGRPagePreview *card, NSArray<NSString *> *shelves, NSDictionary<NSString *, NSString *> *names) {
     SGRPreviewTitle *title = SGRPreviewAddTitle(card, SGL(@"settings.home.title", @"Home"));
 
     NSMutableArray<UIView *> *customPills = [NSMutableArray array];
@@ -196,8 +198,8 @@ static SGRPagePreview *homePreview(NSArray<NSString *> *shelves, NSDictionary<NS
     UIView *djCard = SGRPreviewGradient(@[SGRPreviewColor(kDJColor), SGRFieldColorFor(SGRPreviewColor(kDJColor))], CGPointZero, CGPointMake(1, 1));
     djCard.clipsToBounds = YES;
     djCard.layer.cornerCurve = kCACornerCurveContinuous;
-    UILabel *djLabel = SGRPreviewLabel(names[SGRKeyHomeHideDJ], SGRPrimary());
-    UIView *djBar = SGRPreviewBar(SGRSecondary());
+    UILabel *djLabel = SGRPreviewLabel(names[SGRKeyHomeHideDJ], UIColor.whiteColor);
+    UIView *djBar = SGRPreviewBar(SGRStockSecondary());
     [djCard addSubview:djLabel];
     [djCard addSubview:djBar];
     UIView *dj = [card addPartWithLayout:^CGFloat(UIView *part, CGFloat width, CGFloat unit) {
@@ -238,7 +240,7 @@ static SGRPagePreview *homePreview(NSArray<NSString *> *shelves, NSDictionary<NS
         state[SGRKeyHomeTopPicksStyle] = @(SGRHomeStoredTopPicksStyle());
         state[SGRKeyHomeTopPicksColour] = @(SGEnabled(SGRKeyHomeTopPicksColour));
         state[SGRKeyHomeTopPicksHeading] = @(SGFlag(SGRKeyHomeTopPicksHeading, SGRLayoutWithFilters(SGRStoredLayout())));
-        state[SGRKeyHomeKeepTitle] = @(SGHidden(SGRKeyHomeKeepTitle));
+        state[SGRKeyHomeKeepTitle] = @(SGRedesignAvailable() && SGHidden(SGRKeyHomeKeepTitle));
         state[SGRKeyHomeHideShortcuts] = @(SGHidden(SGRKeyHomeHideShortcuts));
         state[SGRKeyHomeHideCustomShortcuts] = @(SGHidden(SGRKeyHomeHideCustomShortcuts));
         NSArray *customList = [NSUserDefaults.standardUserDefaults arrayForKey:SGRKeyHomeCustomShortcuts];
@@ -288,6 +290,7 @@ static SGRPagePreview *homePreview(NSArray<NSString *> *shelves, NSDictionary<NS
             [large enumerateObjectsUsingBlock:^(SGRTopPickMiniature *body, NSUInteger i, BOOL *stop) {
                 UIColor *color = SGRPreviewColor(topFirstCover + i);
                 body.cover.image = SGRPreviewArt(topFirstCover + i);
+                body.colored = colour && style != SGRHomeTopPicksStyleStacked;
                 body.backgroundColor = style == SGRHomeTopPicksStyleStacked ? UIColor.clearColor :
                     colour ? SGRFieldColorFor(color) : SGRElevated(UIColor.blackColor);
             }];
@@ -295,7 +298,9 @@ static SGRPagePreview *homePreview(NSArray<NSString *> *shelves, NSDictionary<NS
         // The page's color, from the first large card's cover, behind the title in the Home look (HomeHeader.x); gone
         // with the cards' colors, as HomeTopPicks.x clears both.
         preview.topTint = topShown && colour ? SGRFieldColorFor(SGRPreviewColor(topFirstCover)) : nil;
-        preview.fieldColor = on(SGRKeyPageAmbient) ? SGRFieldColorFor(SGRPreviewColor(kDJColor)) : UIColor.blackColor;
+        // The ambient colors only add light, which a light canvas does not show.
+        BOOL ambient = on(SGRKeyPageAmbient) && SGPageColors.style != UIUserInterfaceStyleLight;
+        preview.fieldColor = ambient ? SGRFieldColorFor(SGRPreviewColor(kDJColor)) : SGPageBackground();
         BOOL customShown = [state[SGRKeyHomeCustomShortcuts] unsignedIntegerValue] > 0 && !on(SGRKeyHomeHideCustomShortcuts);
         [preview setPart:customShortcuts shown:customShown];
         [preview setPart:shortcuts shown:!on(SGRKeyHomeHideShortcuts)];
@@ -306,7 +311,11 @@ static SGRPagePreview *homePreview(NSArray<NSString *> *shelves, NSDictionary<NS
             [preview setPart:shelf shown:!shelfHidden(identities[i]) && !(topShown && i == source)];
         }];
     };
-    return card;
+}
+
+static SGRPagePreview *homePreview(NSArray<NSString *> *shelves, NSDictionary<NSString *, NSString *> *names) {
+    return [[SGRPagePreview alloc] initWithLabel:SGL(@"settings.home.preview.a11y", @"Preview of Home")
+                                           build:^(SGRPagePreview *card) { buildHome(card, shelves, names); }];
 }
 
 UIViewController *SGRHomeSettingsPage(void) {
@@ -396,6 +405,8 @@ UIViewController *SGRHomeSettingsPage(void) {
     ring.info = SGL(@"settings.home.friday_ring.info", @"When this is off, the ring turns once when you open Spotify, and again after half an hour away.");
     SGSearchKeywords(ring, SGL(@"settings.home.friday_ring.keywords", @"New Music Friday Ring Pill Animation Battery"));
     ring.waitsOn = SGRKeyHomeLook;
+    SGModRow *keepTitle = SGOptionRow(SGL(@"settings.home.keep_title.title", @"Title stays on scroll"), SGL(@"settings.home.keep_title.subtitle", @"The title, the avatar and the pill stay at the top as Home scrolls under them"), SGRKeyHomeKeepTitle);
+    keepTitle.visible = ^BOOL { return SGRedesignAvailable(); };
     NSArray<SGModRow *> *onHome = @[
         editHome,
         SGAppliesAtOnce(SGChoiceRow(SGL(@"radio.title", @"Radio"), SGL(@"radio.placement", @"Choose where to browse live stations by genre and mood."),
@@ -406,7 +417,7 @@ UIViewController *SGRHomeSettingsPage(void) {
         shortcutRows,
         SGAppliesAtOnce(SGShownRow(SGL(@"settings.home.podcasts.title", @"Podcasts and audiobooks"), SGL(@"settings.home.podcasts.subtitle", @"The Podcasts and Audiobooks chips in Home's filter menu"), SGRKeyHomeHidePodcasts)),
         SGAppliesAtOnce(SGOptionRow(SGL(@"settings.home.following_button.title", @"Following button"), SGL(@"settings.home.following_button.subtitle", @"Switch between Following and All next to the Home filter"), SGRKeyHomeFollowingButton)),
-        SGOptionRow(SGL(@"settings.home.keep_title.title", @"Title stays on scroll"), SGL(@"settings.home.keep_title.subtitle", @"The title, the avatar and the pill stay at the top as Home scrolls under them"), SGRKeyHomeKeepTitle),
+        keepTitle,
         SGMotionRow(ring),
         SGOptionRow(SGL(@"settings.home.song_suggestions.title", @"Song suggestions"), SGL(@"settings.home.song_suggestions.subtitle", @"Spotify's carousel of songs to try, when Home offers one"), SGRKeyHomeSongSuggestions),
         SGOptionRow(SGL(@"settings.home.previews.title", @"Video and playlist previews"), SGL(@"settings.home.previews.subtitle", @"The cards that play as Home scrolls"), SGRKeyHomePreviews),

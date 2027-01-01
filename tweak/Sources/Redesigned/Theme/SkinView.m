@@ -1,6 +1,7 @@
 #import <objc/runtime.h>
 #import "SkinView.h"
 #import "Core/SGCore.h"
+#import "Core/SGPowerMode.h"
 #import "Settings/SGPageStyle.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/ContextMenu/ContextMenu.h"
@@ -103,9 +104,9 @@ static UILabel *label(SGRSkinView *host) {
 - (void)watch {
     SGAddPlayerStateObserver(self);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UIApplicationWillResignActiveNotification,
-                                      NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalStateDidChangeNotification,
-                                      UIAccessibilityReduceMotionStatusDidChangeNotification, SGRPlayerVisibilityDidChangeNotification]) {
+    [center addObserver:self selector:@selector(activityChanged:) name:SGSceneActivityDidChangeNotification object:nil];
+    for (NSNotificationName name in @[NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalStateDidChangeNotification,
+                                      SGOptimizedModeDidChange, UIAccessibilityReduceMotionStatusDidChangeNotification, SGRPlayerVisibilityDidChangeNotification]) {
         [center addObserver:self selector:@selector(updateMotionSoon) name:name object:nil];
     }
     [center addObserver:self selector:@selector(coverCame) name:SGCurrentArtworkDidChange object:nil];
@@ -364,8 +365,7 @@ static UILabel *label(SGRSkinView *host) {
 }
 
 - (void)coverCame {
-    // Drawn as the app comes back (updateMotionSoon), not in the background.
-    if (!self.window || UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
+    if (!SGViewForegroundActive(self)) return;
     NSString *owner = nil, *identity = nil;
     BOOL voice = SGPlayerVoice();
     UIImage *cover = voice ? SGPlayerVoiceArtwork() : SGRNowPlayingArtwork(&owner, &identity);
@@ -544,14 +544,17 @@ static NSString *clockText(double seconds) {
     SGRPlayerMenuIn(_more, nil).frame = _more.bounds;
 }
 
+- (void)activityChanged:(NSNotification *)note {
+    if (note.object && note.object != self.window.windowScene) return;
+    [self coverCame];
+    [self updateMotion];
+    [self tick];
+    [self followLines];
+}
+
 // The power and thermal states are reported off the main thread.
 - (void)updateMotionSoon {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self coverCame];
-        [self updateMotion];
-        [self tick];
-        [self followLines];
-    });
+    dispatch_async(dispatch_get_main_queue(), ^{ [self activityChanged:nil]; });
 }
 
 // Whether a sheet is over the style and dims it. One that does not, as Customize Player, is there for the style to be
@@ -565,10 +568,7 @@ static NSString *clockText(double seconds) {
 }
 
 - (void)updateMotion {
-    NSProcessInfo *phone = NSProcessInfo.processInfo;
-    BOOL moves = _showing && self.window && self.isPlaying && UIApplication.sharedApplication.applicationState == UIApplicationStateActive
-              && !SGRPlayerIsTransitioning() && !SGRReduceMotion() && !phone.lowPowerModeEnabled
-              && phone.thermalState < NSProcessInfoThermalStateSerious && !SGRPlayerLandscapeCovers(self.window) && !self.underSheet;
+    BOOL moves = self.clockRuns && self.isPlaying && !SGRPlayerIsTransitioning() && !SGRReduceMotion() && !self.underSheet;
     if (moves == _moves) return;
     _moves = moves;
     [self setMoving:moves];

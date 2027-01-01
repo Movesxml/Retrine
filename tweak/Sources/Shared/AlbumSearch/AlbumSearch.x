@@ -8,7 +8,13 @@
 #import "Shared/Player/PlayerState.h"
 #import "Shared/Player/TrackPlayback.h"
 #import "Shared/SpotifyMetadata/SGSpotifyAlbumTracks.h"
+#import "Shared/SpotifyControls/SGCollectionState.h"
+#import "Shared/LikedSongs/LikedMarks.h"
+#import "Settings/SGEffectiveAccent.h"
+#import "Settings/SGModPage.h"
+#import "Settings/SGPageStyle.h"
 #import "AlbumSearch.h"
+#import "AlbumBadges.inc"
 
 static id<SGPlaybackCommand> playAlbum(NSString *albumURI, NSArray<NSString *> *uris, NSUInteger index) {
     id<SGContextPlayer> player = SGPlayer();
@@ -46,13 +52,19 @@ static UIScrollView *albumOverlay(UIView *page) {
     });
 }
 
-static UIControl *trackMenuButton(UICollectionView *list, NSString *uri) {
-    NSString *identifier = [SGAlbumQueueButtonPrefix stringByAppendingString:[uri componentsSeparatedByString:@":"].lastObject];
+static UIControl *trackMenuButton(UICollectionView *list, NSString *identifier, NSMutableSet<NSIndexPath *> *inspected) {
     for (UICollectionViewCell *cell in list.visibleCells) {
+        if (cell.hidden) continue;
+        __block BOOL bound = NO;
         UIControl *button = (id)SGFirstView(cell, ^BOOL(UIView *view) {
-            return [view isKindOfClass:UIControl.class] && [view.accessibilityIdentifier isEqual:identifier];
+            if (![view isKindOfClass:UIControl.class] || view.hidden || !((UIControl *)view).enabled ||
+                ![view.accessibilityIdentifier hasPrefix:SGAlbumQueueButtonPrefix]) return NO;
+            bound = YES;
+            return [view.accessibilityIdentifier isEqual:identifier];
         });
-        if (button.enabled) return button;
+        if (button) return button;
+        NSIndexPath *path = bound && inspected ? [list indexPathForCell:cell] : nil;
+        if (path) [inspected addObject:path];
     }
     return nil;
 }
@@ -64,6 +76,81 @@ static BOOL openTrackMenu(UIControl *button) {
         [button sendActionsForControlEvents:UIControlEventTouchUpInside];
     else return [button accessibilityActivate];
     return YES;
+}
+
+static CGFloat scrollEnd(UIScrollView *scroll) {
+    return scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.size.height;
+}
+
+// PCFF mirrors scrolling before layout; newly displayed cells can bind their controls during layout.
+static void scanTrackRows(UIView *page, UICollectionView *list, BOOL (^current)(void), BOOL (^advance)(void)) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!current()) return;
+        [page layoutIfNeeded];
+        [list layoutIfNeeded];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (current() && advance()) scanTrackRows(page, list, current, advance);
+        });
+    });
+}
+
+static void showTrackMenu(SGTrackSearchResults *panel, UIView *page, NSString *albumURI, NSString *uri) {
+    if (!panel.window) return;
+    NSObject *request = [NSObject new];
+    panel.albumMenuRequest = request;
+    UICollectionView *list = albumList(page);
+    UIScrollView *overlay = albumOverlay(page);
+    NSString *identifier = [SGAlbumQueueButtonPrefix stringByAppendingString:[uri componentsSeparatedByString:@":"].lastObject];
+    CGPoint overlayOrigin = overlay.contentOffset, listOrigin = list.contentOffset;
+    void (^failed)(void) = ^{
+        [SGGlassNotice showIn:panel.window title:SGL(@"album.search.menu_failed", @"Can’t open track options. Try ⋯ next to the track on the album.")
+                             detail:nil symbol:@"exclamationmark.circle"];
+    };
+    BOOL (^current)(void) = ^BOOL{
+        return panel.albumMenuRequest == request && [panel.matches containsObject:uri] &&
+            page.window && panel.window == page.window && panel.userInteractionEnabled &&
+            !panel.results.hidden && [SGAlbumPageURI(page) isEqual:albumURI] && list && list == albumList(page);
+    };
+    if (!current()) { failed(); return; }
+    if (openTrackMenu(trackMenuButton(list, identifier, nil))) return;
+    if (list.bounds.size.height <= 0) { failed(); return; }
+    NSMutableSet<NSIndexPath *> *inspected = [NSMutableSet set];
+    CGFloat top = -overlay.adjustedContentInset.top;
+    __block BOOL mirroring = overlay && scrollEnd(overlay) > top;
+    __block CGFloat requested = top;
+    if (mirroring) overlay.contentOffset = CGPointMake(overlayOrigin.x, top);
+    __block NSInteger section = 0, item = 0;
+    scanTrackRows(page, list, current, ^BOOL{
+        if (openTrackMenu(trackMenuButton(list, identifier, inspected))) return NO;
+        if (mirroring) {
+            CGFloat next = MIN(scrollEnd(overlay), overlay.contentOffset.y + list.bounds.size.height);
+            if (next > requested) {
+                requested = next;
+                overlay.contentOffset = CGPointMake(overlayOrigin.x, next);
+                return YES;
+            }
+            mirroring = NO;
+        }
+        // A mirrored viewport can include hidden or still-unbound cells. Visit missing
+        // items by live layout position, not pixel coverage or metadata track number.
+        while (section < list.numberOfSections) {
+            if (item >= [list numberOfItemsInSection:section]) {
+                section++;
+                item = 0;
+                continue;
+            }
+            NSIndexPath *path = [NSIndexPath indexPathForItem:item++ inSection:section];
+            if ([inspected containsObject:path]) continue;
+            UICollectionViewLayoutAttributes *attributes = [list layoutAttributesForItemAtIndexPath:path];
+            if (!attributes || attributes.hidden || CGRectIsEmpty(attributes.frame)) continue;
+            [list scrollToItemAtIndexPath:path atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];
+            return YES;
+        }
+        overlay.contentOffset = overlayOrigin;
+        list.contentOffset = listOrigin;
+        failed();
+        return NO;
+    });
 }
 
 static NSArray<UIAction *> *trackActions(SGTrackSearchResults *panel, UIView *page, NSString *albumURI, NSString *uri) {
@@ -86,15 +173,10 @@ static NSArray<UIAction *> *trackActions(SGTrackSearchResults *panel, UIView *pa
         image:[UIImage systemImageNamed:@"text.line.first.and.arrowtriangle.forward"] identifier:nil handler:^(UIAction *action) {
             SGQueueTracksWithConfirmation(@[uri], weak.window, nil);
         }]];
-    if (trackMenuButton(albumList(page), uri)) {
-        [actions addObject:[UIAction actionWithTitle:SGL(@"settings.album.hide.more.title", @"More options")
-            image:[UIImage systemImageNamed:@"ellipsis"] identifier:nil handler:^(UIAction *action) {
-                UIView *live = weakPage;
-                if ([SGAlbumPageURI(live) isEqual:albumURI] && openTrackMenu(trackMenuButton(albumList(live), uri))) return;
-                [SGGlassNotice showIn:weak.window title:SGL(@"album.search.menu_failed", @"Can’t open track options. Try ⋯ next to the track on the album.")
-                                     detail:nil symbol:@"exclamationmark.circle"];
-            }]];
-    }
+    [actions addObject:[UIAction actionWithTitle:SGL(@"settings.album.hide.more.title", @"More options")
+        image:[UIImage systemImageNamed:@"ellipsis"] identifier:nil handler:^(UIAction *action) {
+            showTrackMenu(weak, weakPage, albumURI, uri);
+        }]];
     return actions;
 }
 
@@ -151,6 +233,11 @@ static NSArray<UIAction *> *trackActions(SGTrackSearchResults *panel, UIView *pa
 - (void)update {
     if (!self.page.window) return;
     [self installOnList:albumList(self.page)];
+    SGTrackSearchResults *panel = self.panel;
+    if (panel && (panel.albumBadges != nil) != SGFlag(SGKeyAlbumSearchBadges, NO)) {
+        configureBadges(panel);
+        [panel.results reloadData];
+    }
     if (!SGEnabled(SGKeyAlbumPullSearch)) {
         if (self.pull) [self.page removeGestureRecognizer:self.pull];
         self.pull = nil;
@@ -224,6 +311,7 @@ static NSArray<UIAction *> *trackActions(SGTrackSearchResults *panel, UIView *pa
     if (!self.selection) [self installOnList:albumList(page)];
     self.selection.panel = panel;
     panel.selection = self.selection;
+    configureBadges(panel);
     __weak UIView *weakPage = page;
     if (!SGFlag(SGKeyArtistSearchPinned, NO))
         [panel followAlbumOverlay:albumOverlay(page) list:albumList(page)];
@@ -296,8 +384,21 @@ static char searchKey;
 %end
 %end
 
+%group AlbumOffline
+%hook SPTEsperantoCosmosTransport
+- (id)callStream:(NSString *)service method:(NSString *)method payload:(NSData *)payload onResponse:(BOOL (^)(NSData *))next {
+    if ([service isEqual:offlineService]) offlineTransport = (id)self;
+    return %orig;
+}
+%end
+%end
+
 %ctor {
     %init;
+    Method stream = class_getInstanceMethod(NSClassFromString(@"SPTEsperantoCosmosTransport"), @selector(callStream:method:payload:onResponse:));
+    if (stream && method_getNumberOfArguments(stream) == 6 && method_getTypeEncoding(stream)[0] == '@') {
+        %init(AlbumOffline);
+    }
     Class list = SGFileprivateViewClass("_TtC32CreativeWorkPlatform_TemplateKitP33_5F894CA2C02A3F3767683E90D6AA015014CollectionView", UICollectionView.class);
     if (list) %init(AlbumTrackList, SGAlbumTrackList = list);
 }

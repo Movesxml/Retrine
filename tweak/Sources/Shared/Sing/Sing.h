@@ -96,6 +96,7 @@ static inline BOOL SGSingFollowsLyrics(void) {
 #define SGKeyStageVenue @"spotifyglass.sing.stage.venue"
 #define SGKeyStageHead @"spotifyglass.sing.stage.head"
 #define SGKeyStageSeat @"retrine.sing.stage.seat"
+enum { kSGStageUserPresetCount = 3 };
 
 typedef NS_ENUM(NSInteger, SGSingStem) {
     SGSingStemVocals = 0,
@@ -132,6 +133,7 @@ typedef NS_ENUM(NSInteger, SGSingState) {
     SGSingStateBehind,        // on, the model slower than the song: what plays is dry until it catches up
     SGSingStateHot,           // on, held for the heat, the model let go
     SGSingStateFailed,        // the model or Spotify's output failed (SGSingStatusDetail says how)
+    SGSingStateLowPower,      // Stage only: Low Power Mode pauses AI stems
 };
 SGSingState SGSingCurrentState(void);
 // What Sing is doing, a few words for the button's label and the page, and what it means where there is
@@ -217,8 +219,20 @@ void SGSetStageSpot(SGStagePlace place, SGStageSpot spot);
 void SGStageResetSpots(void);
 float SGStageSpreadOf(SGStagePlace place);
 void SGSetStageSpread(SGStagePlace place, float spread);
+float SGStageGainOf(SGStagePlace place);
+void SGSetStageGain(SGStagePlace place, float gain);
+BOOL SGStageMuted(SGStagePlace place);
+BOOL SGStageSoloed(SGStagePlace place);
+void SGToggleStageMute(SGStagePlace place);
+void SGToggleStageSolo(SGStagePlace place);
 SGStageSeat SGStageSeatNow(void);
 void SGApplyStageSeat(SGStageSeat seat);
+BOOL SGStageHasPreset(NSInteger slot);
+NSString *SGStagePresetName(NSInteger slot);
+NSInteger SGStageActivePreset(void);
+void SGSaveStagePreset(NSInteger slot, NSString *name);
+void SGApplyStagePreset(NSInteger slot);
+void SGDeleteStagePreset(NSInteger slot);
 void SGStageResetAll(void);
 SGStageVenue SGStageVenueNow(void);
 // Echo, Recenter or Stereo width, by its key.

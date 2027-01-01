@@ -32,7 +32,7 @@ SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 SWIFT_TARGET=$(uname -m)-apple-ios17.0-simulator
 xcrun swiftc -target "$SWIFT_TARGET" -sdk "$SDK" -parse-as-library -emit-object -wmo -module-name RetrineFields \
     "$SRC/Shared/AlbumQueue/AlbumPage.swift" "$SRC/Shared/ArtistProfile/SGArtistIdentity.swift" \
-    "$SRC/Redesigned/Artist/ArtistReleaseRow.swift" -o "$OUT/gen/fields.o"
+    "$SRC/Redesigned/Artist/ArtistReleaseRow.swift" "$SRC/Shared/SongStats/SongRow.swift" -o "$OUT/gen/fields.o"
 # The release rows' models under Spotify's module names, one module each.
 for module in CreatorPages_CreatorPageImpl:creator CreatorPages_ReleasesPageImpl:releases; do
     xcrun swiftc -target "$SWIFT_TARGET" -sdk "$SDK" -parse-as-library -emit-object -module-name "${module%%:*}" \
@@ -48,6 +48,7 @@ xcrun -sdk iphonesimulator clang -target $(uname -m)-apple-ios17.0-simulator -fo
     "$(dirname "$0")/main.m" "$(dirname "$0")/../scene.m" "$(dirname "$0")/stubs.m" "$(dirname "$0")/../tabbar/touch.m" -framework IOKit \
     "$OUT"/gen/*.m "$OUT"/gen/*.o "$SRC/Redesigned/Artist/ArtistHiddenReleases.m" \
     "$SRC/Redesigned/Artist/ArtistDiscography.m" "$SRC/Redesigned/Artist/ArtistReleaseOverrides.m" \
+    "$SRC/Redesigned/Artist/ArtistReleaseReview.m" "$SRC/Shared/SpotifyMetadata/SGReleaseScan.m" "$SRC/Shared/Haptics/SGHapticTrack.m" \
     "$SRC/Shared/ArtistProfile/SGArtistIdentity.m" "$SRC/Shared/ArtistProfile/SGArtistAIBadge.m" "$SRC/Redesigned/Kit/SGRPass.m" \
     "$SRC/Shared/LocalFiles/LocalMusicIndex.m" "$SRC/Shared/LocalFiles/LocalMusicCache.m" \
     "$SRC/Shared/SpotifyMetadata/SGSpotifyReleases.m" "$SRC/Redesigned/Artist/ReleaseCard.m" \
@@ -69,6 +70,7 @@ xcrun -sdk iphonesimulator clang -target $(uname -m)-apple-ios17.0-simulator -fo
     "$SRC"/Redesigned/Artist/ArtistLogoBinding.m "$(dirname "$0")/logo-editor-fixture.m" \
     "$SRC"/Redesigned/Kit/SGRLogoPicture.m "$SRC"/Redesigned/Kit/SGRLogoMotion.m "$SRC"/Redesigned/Kit/SGRLogoTrim.m \
     "$SRC"/Redesigned/ArtworkStudio/SGRArtworkBinding.m \
+    "$SRC/Shared/ImageFraming/SGImageFraming.m" "$SRC/Shared/ImageFraming/SGImageFramingEditor.m" \
     "$SRC"/Shared/AnimatedArtwork/SGArtistLogos.m "$SRC"/Shared/AnimatedArtwork/SGArtistLogoMedia.m \
     "$SRC"/Shared/AnimatedArtwork/SGFanart.m "$SRC"/Shared/AnimatedArtwork/SGFanartKey.m "$SRC"/Core/SGKeychain.m -framework Security \
     "$SRC"/Shared/ArtworkManager/SGArtworkStudio.m "$SRC"/Shared/ArtworkManager/SGArtworkRender.m \

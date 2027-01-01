@@ -22,7 +22,10 @@ long long sg_otherBytes;
 static float sg_level = 0.15f;
 
 NSString *const SGSingChangedNotification = @"SGSingChangedNotification";
-SGSingState SGSingCurrentState(void) { return SGSingOn() || sg_singState <= SGSingStateDownloading ? sg_singState : SGSingStateOff; }
+SGSingState SGSingCurrentState(void) {
+    if (sg_singState == SGSingStateLowPower) return SGSingOn() ? SGSingStateSinging : SGSingStateOff;
+    return SGSingOn() || sg_singState <= SGSingStateDownloading ? sg_singState : SGSingStateOff;
+}
 NSString *SGSingStatusText(void) {
     return @[@"Unavailable", @"Needs its voice model", @"Downloading 42%", @"Off", @"Loading the voice model, 12 s", @"Ready", @"Listening ahead", @"On",
              @"Too slow", @"Held, too hot", @"Failed"][SGSingCurrentState()];
@@ -63,6 +66,53 @@ void SGSingResetMixer(void) {
     sg_level = 1.0f;
 }
 static float sg_stubSpread[SGStagePlaces] = {1, 1, 1, 1, 1};
+static float sg_stubGain[SGStagePlaces] = {1, 1, 1, 1, 1};
+static BOOL sg_stageMute[SGStagePlaces], sg_stageSolo[SGStagePlaces];
+static NSInteger sg_activeSlot = -1;
+static NSString *sg_slotNames[kSGStageUserPresetCount];
+static float sg_slotVoice[kSGStageUserPresetCount];
+static void stageNotification(void) {
+    [NSNotificationCenter.defaultCenter postNotificationName:SGSingChangedNotification object:nil];
+}
+float SGStageGainOf(SGStagePlace place) { return sg_stubGain[place]; }
+void SGSetStageGain(SGStagePlace place, float gain) {
+    sg_stubGain[place] = gain;
+    sg_activeSlot = -1;
+    stageNotification();
+}
+BOOL SGStageMuted(SGStagePlace place) { return sg_stageMute[place]; }
+BOOL SGStageSoloed(SGStagePlace place) { return sg_stageSolo[place]; }
+void SGToggleStageMute(SGStagePlace place) {
+    sg_stageMute[place] = !sg_stageMute[place];
+    sg_stageSolo[place] = NO;
+    stageNotification();
+}
+void SGToggleStageSolo(SGStagePlace place) {
+    sg_stageSolo[place] = !sg_stageSolo[place];
+    sg_stageMute[place] = NO;
+    stageNotification();
+}
+BOOL SGStageHasPreset(NSInteger slot) { return sg_slotNames[slot] != nil; }
+NSString *SGStagePresetName(NSInteger slot) {
+    return sg_slotNames[slot] ?: [NSString stringWithFormat:SGL(@"settings.stage.slot", @"Slot %ld"), (long)slot + 1];
+}
+NSInteger SGStageActivePreset(void) { return sg_activeSlot; }
+void SGSaveStagePreset(NSInteger slot, NSString *name) {
+    sg_slotVoice[slot] = SGStageGainOf(SGStageVoice);
+    sg_slotNames[slot] = name.length ? name : SGStagePresetName(slot);
+    sg_activeSlot = slot;
+    stageNotification();
+}
+void SGApplyStagePreset(NSInteger slot) {
+    sg_stubGain[SGStageVoice] = sg_slotVoice[slot];
+    sg_activeSlot = slot;
+    stageNotification();
+}
+void SGDeleteStagePreset(NSInteger slot) {
+    sg_slotNames[slot] = nil;
+    if (slot == sg_activeSlot) sg_activeSlot = -1;
+    stageNotification();
+}
 float SGStageSpreadOf(SGStagePlace place) { return place >= 0 && place < SGStagePlaces ? sg_stubSpread[place] : 1; }
 void SGSetStageSpread(SGStagePlace place, float spread) {
     if (place >= 0 && place < SGStagePlaces) sg_stubSpread[place] = spread;
@@ -113,8 +163,13 @@ void SGStageShown(BOOL shown) {
     NSLog(@"[harness] the page is %@ (count=%d)", shown ? @"shown: the engine separates" : @"gone: the engine may rest", sg_stageShownCount);
 }
 BOOL SGStageSounds(void) { return SGStageCurrentState() == SGSingStateSinging; }
-NSString *SGStageStatusText(void) { return SGStageOn() ? @"As recorded" : @"Off"; }
-NSString *SGStageStatusDetail(void) { return nil; }
+NSString *SGStageStatusText(void) {
+    if (SGStageCurrentState() == SGSingStateLowPower) return SGL(@"settings.stage.status.low_power", @"Paused in Low Power Mode");
+    return SGStageOn() ? @"As recorded" : @"Off";
+}
+NSString *SGStageStatusDetail(void) {
+    return SGStageCurrentState() == SGSingStateLowPower ? SGL(@"settings.stage.note.low_power", @"Stage will resume when Low Power Mode is off. Until then the song plays as recorded.") : nil;
+}
 BOOL SGStagePartsApart(void) { return SGSingChosenModel() == SGSingModelStems || SGSingChosenModel() == SGSingModelCombined; }
 // Sing.x's stored sound, with its defaults and ranges; no engine to hand it to.
 static double storedNumber(NSString *key, double fallback, double low, double high) {
@@ -128,6 +183,7 @@ double SGStageNumber(NSString *key) {
 }
 SGStageVenue SGStageVenueNow(void) { return (SGStageVenue)SGInt(SGKeyStageVenue, SGStageVenueOff); }
 void SGStageChanged(void) {
+    sg_activeSlot = -1;
     NSLog(@"[harness] venue %d, room %.0f%%, front %.0f s, width %.0f%%", SGStageVenueNow(), SGStageNumber(SGKeyStageRoom),
           SGStageNumber(SGKeyStageFront), SGStageNumber(SGKeyStageWidth));
 }
@@ -163,7 +219,14 @@ BOOL SGStageReadLoudness(float loudness[SGStageParts]) {
     loudness[SGStageOther] = (float)(0.06 * (1 + 0.5 * sin(t * 2.1)));
     return YES;
 }
-void SGStageResetSpots(void) { memset(sg_moved, 0, sizeof sg_moved); }
+void SGStageResetSpots(void) {
+    memset(sg_moved, 0, sizeof sg_moved);
+    memset(sg_stageMute, 0, sizeof sg_stageMute);
+    memset(sg_stageSolo, 0, sizeof sg_stageSolo);
+    for (int i = 0; i < SGStagePlaces; ++i) sg_stubGain[i] = sg_stubSpread[i] = 1;
+    sg_activeSlot = -1;
+    stageNotification();
+}
 // From main.m's launch line (chunk=<ms>): what plays moves on in renders this long, as the engine's clock does, a
 // part of a tenth out of step with the wall clock; 0 for a clock that moves smoothly.
 double sg_renderChunk;

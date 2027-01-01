@@ -97,32 +97,69 @@ static NSString *const controlPrefixes[] = {
 };
 enum { kControlCount = sizeof(controlPrefixes) / sizeof(controlPrefixes[0]) };
 
+@interface SGRQueueBranch : NSObject
+@property(nonatomic, weak) UIView *view, *parent;
+@property(nonatomic) NSUInteger count;
+@property(nonatomic, weak) UIView *header;
+@end
+@implementation SGRQueueBranch
+@end
+
 @interface SGRQueueControls : NSObject
 - (void)styleIn:(UIView *)root;
 @end
 
 @implementation SGRQueueControls {
     __weak UIView *_controls[kControlCount];
+    __weak UIView *_edit;
+    NSMutableArray<SGRQueueBranch *> *_branches;
+}
+- (void)collect:(UIView *)view {
+    SGRQueueBranch *branch = [SGRQueueBranch new];
+    [_branches addObject:branch];
+    branch.view = view;
+    branch.parent = view.superview;
+    branch.count = NSNotFound;
+    if ([view isKindOfClass:UITableView.class]) {
+        branch.header = ((UITableView *)view).tableHeaderView;
+        if (branch.header) [self collect:branch.header];
+        return;
+    }
+    if ([view isKindOfClass:UICollectionView.class] || [view isKindOfClass:UITableViewCell.class] ||
+        [view isKindOfClass:UICollectionViewCell.class]) return;
+    NSString *identifier = view.accessibilityIdentifier;
+    if ([identifier hasPrefix:@"queue-edit-button"]) _edit = view;
+    for (NSUInteger i = 0; i < kControlCount; i++) {
+        if (![identifier hasPrefix:controlPrefixes[i]]) continue;
+        if (!_controls[i]) _controls[i] = view;
+        return;
+    }
+    NSArray<UIView *> *children = view.subviews;
+    branch.count = children.count;
+    UIView *glass = objc_getAssociatedObject(view, &kGlass);
+    for (UIView *child in children) if (child != glass) [self collect:child];
+}
+- (BOOL)needsDiscovery {
+    if (!_branches.count) return YES;
+    if (_edit && ![_edit.accessibilityIdentifier hasPrefix:@"queue-edit-button"]) return YES;
+    for (SGRQueueBranch *branch in _branches) {
+        UIView *view = branch.view;
+        if (!view || view.superview != branch.parent) return YES;
+        if ([view isKindOfClass:UITableView.class]) {
+            if (((UITableView *)view).tableHeaderView != branch.header) return YES;
+        } else if (branch.count != NSNotFound && view.subviews.count != branch.count) return YES;
+    }
+    for (NSUInteger i = 0; i < kControlCount; i++)
+        if (_controls[i] && ![_controls[i].accessibilityIdentifier hasPrefix:controlPrefixes[i]]) return YES;
+    return NO;
 }
 - (void)styleIn:(UIView *)root {
-    __block NSUInteger missing = 0;
-    for (NSUInteger i = 0; i < kControlCount; i++) {
-        UIView *view = _controls[i];
-        if ([view.accessibilityIdentifier hasPrefix:controlPrefixes[i]] && [view isDescendantOfView:root]) continue;
-        _controls[i] = nil;
-        missing++;
+    if ([self needsDiscovery]) {
+        _branches = [NSMutableArray new];
+        _edit = nil;
+        for (NSUInteger i = 0; i < kControlCount; i++) _controls[i] = nil;
+        [self collect:root];
     }
-    if (missing) SGFirstView(root, ^BOOL(UIView *view) {
-        NSString *identifier = view.accessibilityIdentifier;
-        if (!identifier) return NO;
-        for (NSUInteger i = 0; i < kControlCount; i++) {
-            if (self->_controls[i] || ![identifier hasPrefix:controlPrefixes[i]]) continue;
-            self->_controls[i] = view;
-            missing--;
-            break;
-        }
-        return !missing;
-    });
     capsule(_controls[0], YES);
     capsule(_controls[1], NO);
     for (NSUInteger i = 2; i < kControlCount; i++) capsule(_controls[i].superview, NO);
@@ -164,16 +201,23 @@ enum { kControlCount = sizeof(controlPrefixes) / sizeof(controlPrefixes[0]) };
 }
 %end
 
+static void clearQueueRow(UITableViewCell *cell) {
+    SGRClearSheetBands(cell, cell.bounds.size.width);
+    // Editing and trailing controls reserve space outside the content's own bands.
+    UIView *content = cell.contentView;
+    if (content.bounds.size.width < cell.bounds.size.width)
+        SGRClearSheetBands(content, content.bounds.size.width);
+}
+
 %hook _TtC14Queue_ViewImpl9QueueCell
 - (void)layoutSubviews {
     %orig;
-    UIView *cell = (UIView *)self;
-    SGRClearSheetBands(cell, cell.bounds.size.width);
+    clearQueueRow((id)self);
 }
 - (void)didMoveToWindow {
     %orig;
-    UIView *cell = (UIView *)self;
-    if (cell.window) SGRClearSheetBands(cell, cell.bounds.size.width);
+    UITableViewCell *cell = (id)self;
+    if (cell.window) clearQueueRow(cell);
 }
 %end
 

@@ -22,6 +22,20 @@
 #import "Shared/Navigation/StartPage.h"
 #import "Shared/AnimatedArtwork/SGArtistLogos.h"
 #import "../shared/no-profile-storage.h"
+#import "../shared/no-music-spectrum.h"
+#import "Redesigned/Kit/SGRPlayingColour.h"
+#import "Redesigned/Theme/AppLook.h"
+#import "Shared/AppBackground/SGAppBackgroundStore.h"
+SGRLook *SGRLookNow(void) { return nil; }
+BOOL SGRHomeLook(void) { return YES; }
+NSNotificationName const SGAppBackgroundChanged = @"fixture.background";
+SGBackgroundMode SGBackgroundEffectiveMode(void) { return SGBackgroundDefault; }
+NSNotificationName const SGRPlayerVisibilityDidChangeNotification = @"fixture.visibility";
+BOOL SGRPlayerIsVisible(void) { return NO; }
+BOOL SGRPlayerLandscapeCovers(UIWindow *window) { return NO; }
+@implementation SGRPalette (PlayingColour)
++ (UIColor *)playingColour { return UIColor.blueColor; }
+@end
 UIViewController *SGRArtworkManager(void) { return nil; }
 UIViewController *SGRFolderCoverManager(void) { return nil; }
 NSString *SGArtworkCount(void) { return @"0"; }
@@ -121,6 +135,7 @@ void SGShareDiagnostics(UIViewController *presenter) {}
 void SGAutoMixApply(BOOL on) {}
 void SGLosslessLowerQuality(BOOL lower) {}
 void SGAudioQualitySettingChanged(void) {}
+void SGAudioQualityRefresh(void) {}
 BOOL SGGeminiForgetKey(void) { return YES; }
 BOOL SGClaudeForgetKey(void) { return YES; }
 NSURL *SGHarnessStorageURI;
@@ -132,6 +147,13 @@ BOOL SGDeepLForgetKey(void) { return YES; }
 BOOL SGSpicyLyricsForgetKey(void) { return YES; }
 BOOL SGDeezerForgetKey(void) { return YES; }
 BOOL SGSponsorBlockForgetUserIDs(void) { return YES; }
+#if !SG_MUSIC_RECOGNITION_TEST
+BOOL SGMusicForgetToken(void) { return YES; }
+SGModPage *SGMusicRecognitionPage(void) { return [[SGModPage alloc] initWithTitle:@"Music Recognition" intro:nil sections:@[] footer:nil]; }
+#endif
+void SGWebRemoteApply(void) {}
+NSString *SGWebRemoteURL(void) { return nil; }
+int SGWebRemoteError(void) { return 0; }
 void SGLyricsTranslationServiceSettingsChanged(void) {}
 NSString *SGKaraokePlayingTrack(void) { return nil; }
 NSNotificationName const SGLyricsDidReloadNotification = @"harness.lyrics.reload";
@@ -172,7 +194,7 @@ NSArray<SGModRow *> *SGOnDeviceTranslatorRows(void) {
     for (SGModRow *row in rows) row.changed = ^(BOOL on) {};
     return rows;
 }
-SGModSection *SGPlaybackRulesSection(SGModRow *artists, SGModRow *songs) { return SGSection(nil, @[artists, songs]); }
+SGModSection *SGPlaybackRulesSection(SGModRow *artists, SGModRow *songs, SGModRow *skipAI) { return SGSection(nil, @[artists, songs, skipAI]); }
 SGModSection *SGDJSettingsSection(void) { return SGSection(nil, @[]); }
 SGModSection *SGVitrineDJSettingsSection(void) { return SGSection(nil, @[]); }
 NSArray *SGDJMatchSettingsSections(void) { return @[]; }

@@ -2,6 +2,7 @@
 // on a row that stops being the top, covers rounded but an artist's circle kept, and the live suggestions inked by
 // what is typed under a hairline.
 #import "result-mocks.h"
+#import "../harness-wait.h"
 #import "Redesigned/Kit/SGRRestingCovers.h"
 #import "Redesigned/Kit/SGRGlass.h"
 #import "Core/SGGlassTouch.h"
@@ -291,7 +292,7 @@ static void measureRow(void) {
     branch.visits = 0;
     for (int i = 0; i < 3; i++) [row.cell layoutSubviews];
     NSLog(@"Result subtree visits: first %lu, three unchanged %lu", (unsigned long)first, (unsigned long)branch.visits);
-    HARNESS_CHECK(first == 3 && branch.visits == 9);
+    HARNESS_CHECK(first == 1 && branch.visits == 3);
 }
 
 @interface MeasuredText : NSAttributedString
@@ -305,6 +306,17 @@ static void measureRow(void) {
 - (id)mutableCopyWithZone:(NSZone *)zone {
     inkCopies++;
     return [self.source mutableCopyWithZone:zone];
+}
+@end
+
+// Both label discovery walks inspect an empty label and continue; counting subviews also includes UIKit layout.
+@interface EmptySuggestionLabel : UILabel
+@property(nonatomic) NSUInteger reads;
+@end
+@implementation EmptySuggestionLabel
+- (NSString *)text {
+    self.reads++;
+    return @"";
 }
 @end
 
@@ -467,6 +479,125 @@ static CGFloat placeRow(UICollectionViewCell *cell, NSInteger item) {
 extern SGRRestingPicture searchPicture;
 extern SGRRestingAlbum searchAlbum;
 
+static void drainMainQueue(void) {
+    __block BOOL drained = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ drained = YES; });
+    HARNESS_CHECK(HarnessRunUntil(^BOOL { return drained; }));
+}
+
+@interface CoverSession : NSObject
+@property(nonatomic, copy) dispatch_block_t deliver;
+@end
+@implementation CoverSession
+- (id)dataTaskWithRequest:(NSURLRequest *)request completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completion {
+    self.deliver = ^{
+        NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:request.URL statusCode:200 HTTPVersion:nil headerFields:nil];
+        completion(UIImagePNGRepresentation(picture()), response, nil);
+        drainMainQueue();
+    };
+    return self;
+}
+- (void)resume {}
+@end
+
+static void reconfiguredCover(SearchPage page, ResultRow *row, UIView *track) {
+    CoverSession *session = [CoverSession new];
+    Method shared = class_getClassMethod(NSURLSession.class, @selector(sharedSession));
+    IMP fake = imp_implementationWithBlock(^id(id receiver) { return session; });
+    IMP original = method_setImplementation(shared, fake);
+    track.accessibilityValue = @"spotify:track:first";
+    track.accessibilityHint = @"https://example.invalid/first";
+    [row.cell layoutSubviews];
+    HARNESS_CHECK(session.deliver);
+    session.deliver();
+    UIImageView *overlay = (id)row.cover.subviews.firstObject;
+    HARNESS_CHECK([overlay isKindOfClass:UIImageView.class] && overlay.image);
+    track.accessibilityHint = @"https://example.invalid/second";
+    session.deliver = nil;
+    [row.cell layoutSubviews];
+    HARNESS_CHECK(!overlay.image && session.deliver);
+    dispatch_block_t late = session.deliver;
+    session.deliver = nil;
+    NSIndexPath *path = [NSIndexPath indexPathForItem:0 inSection:0];
+    [page.list reconfigureItemsAtIndexPaths:@[path]];
+    track.accessibilityValue = @"spotify:track:second";
+    [page.list layoutSubviews];
+    HARNESS_CHECK(session.deliver);
+    late();
+    HARNESS_CHECK(!overlay.image);
+    session.deliver();
+    HARNESS_CHECK(overlay.image);
+    [page.list reconfigureItemsAtIndexPaths:@[path]];
+    HARNESS_CHECK(!overlay.image);
+    track.accessibilityHint = @"";
+    [page.list layoutSubviews];
+    method_setImplementation(shared, original);
+    imp_removeBlock(fake);
+}
+
+@interface ResultLayout : UICollectionViewFlowLayout
+@property(nonatomic) BOOL invalidated;
+@end
+@implementation ResultLayout
+- (void)invalidateLayout {
+    self.invalidated = YES;
+    [super invalidateLayout];
+}
+@end
+
+static void filteredTop(void) {
+    SearchPage page = searchPage();
+    ResultLayout *layout = [ResultLayout new];
+    page.list.collectionViewLayout = layout;
+    page.list.accessibilityIdentifier = @"search.results";
+    ResultRow *song = resultRow(page.list, 0), *album = resultRow(page.list, 0);
+    page.list.banner = song.cell;
+    page.list.first = album.cell;
+    song.cell.contentView.accessibilityIdentifier = @"Components.UI.TrackRowSearch";
+    album.cell.contentView.accessibilityIdentifier = @"Components.UI.AlbumRowSearch";
+    RowBranch *branch = [RowBranch new];
+    [song.cell.contentView addSubview:branch];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSDictionary *saved = [defaults volatileDomainForName:NSArgumentDomain] ?: @{};
+    NSMutableDictionary *settings = saved.mutableCopy;
+    settings[SGRKeySearchHideSongs] = @YES;
+    [defaults removeVolatileDomainForName:NSArgumentDomain];
+    [defaults setVolatileDomain:settings forName:NSArgumentDomain];
+    // A preference edit takes effect at notification delivery, never in the middle of a fitting pass.
+    branch.visits = 0;
+    HARNESS_CHECK(placeRow(song.cell, 0) == 148 && branch.visits == 1);
+    [page.list layoutSubviews];
+    layout.invalidated = NO;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSUserDefaultsDidChangeNotification object:defaults];
+    drainMainQueue();
+    HARNESS_CHECK(layout.invalidated);
+    song.cell.frame = kRow;
+    HARNESS_CHECK(placeRow(song.cell, 0) == 0);
+    HARNESS_CHECK(placeRow(album.cell, 1) == 148);
+    album.cover.image = expected = picture();
+    [page.list layoutSubviews];
+    take()(UIColor.greenColor);
+    HARNESS_CHECK(page.list.backgroundView && cardOf(album) && !cardOf(song));
+    page.list.bannerUnmaterialized = YES;
+    ResultRow *inserted = resultRow(page.list, 0);
+    inserted.cell.contentView.accessibilityIdentifier = @"Components.UI.ArtistRowSearch";
+    page.list.suggestion = inserted.cell;
+    [page.list insertItemsAtIndexPaths:@[[NSIndexPath indexPathForItem:1 inSection:0]]];
+    HARNESS_CHECK(placeRow(inserted.cell, 1) == 148);
+    inserted.cover.image = expected = picture();
+    [page.list layoutSubviews];
+    take()(UIColor.blueColor);
+    HARNESS_CHECK(page.list.backgroundView && cardOf(inserted) && !cardOf(album));
+    layout.invalidated = NO;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSUserDefaultsDidChangeNotification object:defaults];
+    drainMainQueue();
+    HARNESS_CHECK(!layout.invalidated);
+    [defaults removeVolatileDomainForName:NSArgumentDomain];
+    [defaults setVolatileDomain:saved forName:NSArgumentDomain];
+    [NSNotificationCenter.defaultCenter postNotificationName:NSUserDefaultsDidChangeNotification object:defaults];
+    drainMainQueue();
+}
+
 static void measuredResults(BOOL typing) {
     SearchPage page = searchPage();
     // The mock window cannot supply UIKit's inherited tint to the pill's button configuration.
@@ -486,8 +617,12 @@ static void measuredResults(BOOL typing) {
         UILabel *first, *second;
         page.list.banner = suggestionCell(page.list, @"Bladee", &first);
         page.list.suggestion = suggestionCell(page.list, @"Blue", &second);
+        EmptySuggestionLabel *probe = [EmptySuggestionLabel new];
+        [first.superview insertSubview:probe belowSubview:first];
         page.list.visiblePaths = @[[NSIndexPath indexPathForItem:0 inSection:0], [NSIndexPath indexPathForItem:1 inSection:0]];
+        probe.reads = 0;
         HARNESS_CHECK(placeRow(page.list.banner, 0) == (plain ? 52 : 50));
+        if (!plain && probe.reads != 1) HARNESS_FAIL(@"Chip label discovery: %lu reads, expected one", (unsigned long)probe.reads);
         HARNESS_CHECK(placeRow(page.list.suggestion, 1) == (plain ? 52 : 0));
         [page.list layoutSubviews];
         UIButton *hint = actionIn(page.header, @"Complete search");
@@ -565,6 +700,7 @@ static void measuredResults(BOOL typing) {
         row.cell.frame = CGRectMake(0, 0, 1024, 148);
         [row.cell layoutSubviews];
         HARNESS_CHECK(CGRectEqualToRect(cardOf(row).frame, CGRectMake(0, 0, 1024, 148)));
+        if (!typing && !getenv("SEARCH_NO_WASH")) reconfiguredCover(page, row, track);
     }
     if (getenv("SEARCH_NO_WASH")) {
         page.list.first = resultRow(page.list, 0).cell;
@@ -853,7 +989,11 @@ static void layoutSave(SearchPage page, ResultRow *row, UIButton *stock, CGFloat
     page.list.first = other.cell;
     [page.list layoutSubviews];
     HARNESS_CHECK(!cardOf(row));
-    checkSavePosition(stock, 25);
+    checkSavePosition(stock, x);
+    CGRect plate = SGFrameIn(slot.subviews.firstObject, row.cell);
+    // lightRow's plain-row frame is inset 8pt; Accent and Custom stroke 1.5pt inside it.
+    HARNESS_CHECK(CGRectContainsRect(CGRectMake(9.5, 1.5, 281, 61), plate));
+    HARNESS_CHECK(CGRectContainsRect(slot.bounds, slot.subviews.firstObject.frame));
     page.list.first = row.cell;
     layOut(page.list, @[row]);
     checkSavePosition(stock, x);
@@ -976,6 +1116,90 @@ static void saveTrack(void) {
     NSLog(@"PASS track quick-add");
 }
 
+static void saveColumn(BOOL rtl) {
+    SearchPage page = searchPage();
+    page.list.accessibilityIdentifier = @"search.results";
+    ResultRow *row = resultRow(page.list, 0), *other = resultRow(page.list, 0);
+    UICollectionViewCell *cell = row.cell;
+    cell.frame = CGRectMake(0, 0, 390, 64);
+    cell.semanticContentAttribute = rtl ? UISemanticContentAttributeForceRightToLeft : UISemanticContentAttributeForceLeftToRight;
+    if (rtl) row.cover.frame = CGRectMake(326, 8, 48, 48);
+    UIView *result = [[UIControl alloc] initWithFrame:cell.bounds];
+    [cell.contentView addSubview:result];
+    result.accessibilityIdentifier = @"Components.UI.TrackRowSearch";
+    UIView *slot = [[UIView alloc] initWithFrame:CGRectMake(rtl ? 0 : 340, 8, 50, 48)];
+    slot.accessibilityIdentifier = @"Components.TrackRowSearch.SaveButton";
+    [result addSubview:slot];
+    UIButton *song = [StockSave new];
+    song.frame = CGRectMake(16, 0, 18, 48);
+    song.accessibilityIdentifier = @"Components.UI.AddToButton";
+    [slot addSubview:song];
+    CGFloat column = rtl ? 32 : 358;
+    for (UICollectionViewCell *first in @[other.cell, cell]) {
+        page.list.first = first;
+        layOut(page.list, @[row]);
+        HARNESS_CHECK((cardOf(row) != nil) == (first == cell));
+        HARNESS_CHECK(CGRectGetMidX(SGFrameIn(slot.subviews.firstObject, cell)) == column);
+        HARNESS_CHECK(CGRectGetMidX(SGFrameIn(song, cell)) == column);
+    }
+    [cell prepareForReuse];
+    [slot removeFromSuperview];
+    UIView *stack = [[UIView alloc] initWithFrame:CGRectMake(16, 8, 358, 48)];
+    [result addSubview:stack];
+    UIView *content = [[UIView alloc] initWithFrame:stack.bounds];
+    [stack addSubview:content];
+    UIView *holder = [[UIView alloc] initWithFrame:CGRectMake(rtl ? 0 : 310, 0, 48, 48)];
+    [content addSubview:holder];
+    UIView *element = [[Search11ElementView alloc] initWithFrame:CGRectMake(rtl ? -16 : 16, 0, 48, 48)];
+    UIButton *add = [StockSave new];
+    add.accessibilityIdentifier = @"Components.UI.AddToButton";
+    add.accessibilityLabel = @"Add";
+    [element addSubview:add];
+    for (NSString *kind in @[@"Components.AlbumRowSearch", @"Components.PlaylistRowSearch",
+                              @"Components.PlaylistRowSearchComplex", @"Components.UI.PlaylistRowSearchOffline"]) {
+        result.accessibilityIdentifier = kind;
+        page.list.first = other.cell;
+        layOut(page.list, @[row]);
+        [cell layoutIfNeeded];
+        add.frame = CGRectZero;
+        [holder addSubview:element];
+        [cell layoutIfNeeded];
+        add.frame = element.bounds;
+        [cell layoutIfNeeded];
+        UIView *circle = element.subviews.firstObject;
+        HARNESS_CHECK(circle != add && circle.layer.cornerRadius == 18 && !circle.userInteractionEnabled);
+        HARNESS_CHECK(!saveIn(cell.contentView) && [add.accessibilityLabel isEqual:@"Add"]);
+        add.alpha = 0;
+        [cell layoutIfNeeded];
+        HARNESS_CHECK(!circle.superview && CGAffineTransformIsIdentity(add.transform));
+        add.alpha = 1;
+        [cell layoutIfNeeded];
+        circle = element.subviews.firstObject;
+        HARNESS_CHECK(circle != add && circle.layer.cornerRadius == 18);
+        for (UICollectionViewCell *first in @[other.cell, cell]) {
+            if (first == cell) {
+                page.list.first = cell;
+                layOut(page.list, @[row]);
+            }
+            HARNESS_CHECK((cardOf(row) != nil) == (first == cell));
+            HARNESS_CHECK(CGRectEqualToRect(SGFrameIn(circle, cell), CGRectMake(column - 18, 14, 36, 36)));
+            HARNESS_CHECK(CGRectGetMidX(SGFrameIn(add, cell)) == column);
+            for (NSInteger dx = -17; dx <= 17; ++dx)
+                HARNESS_CHECK([cell hitTest:CGPointMake(column + dx, 32) withEvent:nil] == add);
+        }
+        [cell prepareForReuse];
+        HARNESS_CHECK(!circle.superview && element.subviews.count == 1 && CGAffineTransformIsIdentity(add.transform));
+        [element removeFromSuperview];
+    }
+    [holder addSubview:element];
+    for (NSString *kind in @[@"Components.UI.TopCardSearch", @"Components.UI.FilterChip"]) {
+        result.accessibilityIdentifier = kind;
+        [cell layoutSubviews];
+        HARNESS_CHECK(element.subviews.count == 1);
+    }
+    NSLog(@"PASS result quick-add");
+}
+
 int main(void) { @autoreleasepool {
     [[UITraitCollection traitCollectionWithDisplayScale:3] performAsCurrentTraitCollection:^{ searchFilters(); }];
     if (!SGRedesignAvailable()) return 0;
@@ -989,8 +1213,11 @@ int main(void) { @autoreleasepool {
     if (getenv("SEARCH_PLAIN") || getenv("SEARCH_NO_WASH")) return 0;
     [[UITraitCollection traitCollectionWithDisplayScale:2] performAsCurrentTraitCollection:^{
         measureRow();
+        filteredTop();
         completion();
         saveTrack();
+        saveColumn(NO);
+        saveColumn(YES);
     }];
     SearchPage page = searchPage();
     _TtC18Search_FeatureImpl29TouchCancellingCollectionView *list = page.list;

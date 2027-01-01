@@ -70,7 +70,7 @@ static void offerInHeader(SGAlbumMenuSource *source, BOOL fallback) {
 void SGAlbumQueueMarkSource(UIView *view) {
     SGArtistProfileMarkSource(view);
     BOOL move = SGFlag(SGKeyAlbumDownloadMenu, NO);
-    sg_pending = move || SGHidden(SGKeyFakePremium) ? albumSource(view) : nil;
+    sg_pending = move || SGEnabled(SGKeyFakePremium) ? albumSource(view) : nil;
     if (move && sg_pending) {
         sg_pending.download = SGFirstView(sg_pending.header, ^BOOL(UIView *v) {
             return [v.accessibilityIdentifier hasPrefix:SGGranularDownloadPrefix];
@@ -293,7 +293,7 @@ void SGAlbumQueueInstall(UIViewController *menu) {
         if (native.unsignedIntegerValue & SGDownloadRow) offerInHeader(source, (native.unsignedIntegerValue & SGDownloadHidden) != 0);
     }
     UIView *footer = objc_getAssociatedObject(menu, &kFooterKey);
-    BOOL queue = SGHidden(SGKeyFakePremium) && !(native.unsignedIntegerValue & SGQueueRow);
+    BOOL queue = SGEnabled(SGKeyFakePremium) && !(native.unsignedIntegerValue & SGQueueRow);
     BOOL download = source.download && !(native.unsignedIntegerValue & SGDownloadRow);
     if (!queue && !download) return;
     UIView *other = table.tableFooterView;
@@ -340,18 +340,20 @@ void SGAlbumQueueInstall(UIViewController *menu) {
     }
 }
 
+void SGAlbumQueueClaimSource(UIViewController *menu) {
+    if (objc_getAssociatedObject(menu, &kSeenKey)) return;
+    objc_setAssociatedObject(menu, &kSeenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    SGAlbumMenuSource *source = CACurrentMediaTime() - sg_markedAt <= 1.5 ? sg_pending : nil;
+    sg_pending = nil;
+    if (source) {
+        objc_setAssociatedObject(menu, &kSourceKey, source, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SGAlbumQueueInstall(menu);
+    }
+}
+
 %hook _TtC24ContextMenu_InternalImpl25ContextMenuViewController
 - (void)viewWillAppear:(BOOL)animated {
-    // Only the first appearance takes the marker; coming back from a page pushed in the sheet keeps the row.
-    if (!objc_getAssociatedObject(self, &kSeenKey)) {
-        objc_setAssociatedObject(self, &kSeenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        SGAlbumMenuSource *source = CACurrentMediaTime() - sg_markedAt <= 1.5 ? sg_pending : nil;
-        sg_pending = nil;
-        if (source) {
-            objc_setAssociatedObject(self, &kSourceKey, source, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            SGAlbumQueueInstall((UIViewController *)self);
-        }
-    }
+    SGAlbumQueueClaimSource((UIViewController *)self);
     %orig;
 }
 - (void)viewDidLayoutSubviews {
@@ -367,5 +369,5 @@ void SGAlbumQueueInstall(UIViewController *menu) {
 %ctor {
     %init;
     SGRequireClasses(@[@"_TtC24ContextMenu_InternalImpl25ContextMenuViewController", kPageClass]);
-    if (SGHidden(SGKeyFakePremium)) SGRequireClasses(@[@"SPTPlayerQueueWrapperImpl", @"SPTPlayerTrack"]);
+    if (SGEnabled(SGKeyFakePremium)) SGRequireClasses(@[@"SPTPlayerQueueWrapperImpl", @"SPTPlayerTrack"]);
 }

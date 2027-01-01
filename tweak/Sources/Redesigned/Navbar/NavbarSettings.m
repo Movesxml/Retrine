@@ -5,12 +5,14 @@
 #import "NavbarRadio.h"
 #import "BarBackdrop.h"
 #import "BarTint.h"
-#import "BarGeometry.h"
+#import "CollapsedBar.h"
 #import "TabBarLegacy.h"
 #import "TabBarLens.h"
 #import "Settings/SGSettingsIndex.h"
 #import "Shared/Gestures/TapActions.h"
 #import "Shared/Navigation/AddTabSheet.h"
+#import "Shared/Navigation/TabIcons.h"
+#import "Shared/MusicRecognition/MusicRecognition.h"
 #import "Shared/Navigation/BarTabs.h"
 #import "Shared/Navigation/StartPage.h"
 #import "Redesigned/Kit/SGRTokens.h"
@@ -18,8 +20,7 @@
 #import "Redesigned/Theme/AppLook.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 
-// What "Add a tab" offers: URIs Spotify's own router resolves to a page of its own, each with the
-// name of the SPTEncoreIcon class method that draws its glyph. Playlists was spotify:collection:playlists
+// Playlists was spotify:collection:playlists
 // until 0.20, which 9.1.78 knows only from its old iPad sidebar table and has no handler for (#66);
 // spotify:playlists is the form its collection URI parser lists, next to spotify:playlists:by-you.
 // The picker still asks the dispatcher about each one and leaves out what it has nowhere to send.
@@ -42,6 +43,8 @@ static NSArray<NSDictionary *> *tabPresets(void) {
         @{SGTabTitle: SGL(@"settings.tabbar.tab.concerts", @"Concerts"), SGTabURI: @"spotify:concerts", SGTabIcon: @"events"},
         @{SGTabTitle: SGL(@"settings.tabbar.tab.queue", @"Queue"), SGTabURI: @"spotify:now-playing:queue", SGTabIcon: @"queue"},
         @{SGTabTitle: SGL(@"settings.tabbar.tab.create", @"Create"), SGTabURI: @"spotify:create-menu", SGTabIcon: @"plus"},
+        @{SGTabTitle: SGL(@"settings.tabbar.preset.music_recognition", @"Music Recognition"), SGTabURI: SGMusicURI,
+          SGTabIcon: @"waveform.circle.fill", SGTabIconSet: SGTabIconSetSymbols},
     ];
 }
 
@@ -52,7 +55,7 @@ NSArray<NSDictionary *> *SGRNavbarShownTabs(void) {
     NSMutableArray<NSDictionary *> *tabs = [NSMutableArray array];
     for (NSArray<NSDictionary *> *group in visible) for (NSDictionary *entry in group) {
         NSString *ident = entry[SGRNavbarID], *uri = entry[SGRNavbarURI];
-        NSMutableDictionary *tab = [@{SGBarTabKeyID: uri ? ident : SGBarStockTabID(ident, SGRNavbarStockPage(ident)),
+        NSMutableDictionary *tab = [@{SGBarTabKeyID: uri ? ident : SGBarStockTabID(ident, SGStockNavbarPage(ident)),
                                       SGBarTabKeyTitle: SGRNavbarEntryTitle(entry) ?: ident} mutableCopy];
         tab[SGBarTabKeyURI] = uri;
         [tabs addObject:tab];
@@ -66,34 +69,6 @@ static NSArray<NSDictionary *> *tapActionTabs(void) {
     return [shown arrayByAddingObject:@{SGBarTabKeyID: SGRRadioTabID, SGBarTabKeyTitle: SGL(@"radio.title", @"Radio")}];
 }
 
-static NSString *collapsedEntryID(NSDictionary *entry) {
-    NSString *ident = entry[SGRNavbarID], *uri = entry[SGRNavbarURI];
-    if (!ident) return nil;
-    if (uri || [ident isEqualToString:SGRRadioTabID]) return ident;
-    return SGBarStockTabID(ident, SGRNavbarStockPage(ident));
-}
-
-static NSDictionary *previewTrailingEntry(NSArray<NSDictionary *> *main, NSArray<NSDictionary *> *apart) {
-    NSArray<NSDictionary *> *all = [main arrayByAddingObjectsFromArray:apart];
-    if (!SGEnabled(SGRKeyNavbarCollapsedLink)) {
-        NSString *picked = [NSUserDefaults.standardUserDefaults stringForKey:SGRKeyNavbarCollapsedTrailing];
-        if (picked.length) {
-            for (NSDictionary *entry in all) {
-                if ([collapsedEntryID(entry) isEqualToString:picked] || [entry[SGRNavbarID] isEqualToString:picked]) return entry;
-            }
-        }
-    }
-    if (apart.count) return apart.lastObject;
-    NSDictionary *customSearch = nil;
-    for (NSDictionary *entry in all) {
-        NSString *uri = entry[SGRNavbarURI] ?: SGRNavbarStockPage(entry[SGRNavbarID]);
-        if (![uri isEqualToString:@"spotify:search"] && ![uri isEqualToString:@"spotify:find"]) continue;
-        if (!entry[SGRNavbarURI]) return entry;
-        if (!customSearch) customSearch = entry;
-    }
-    return customSearch;
-}
-
 #pragma mark - the preview
 
 // Drawn for a tab neither its own glyph nor a preset's draws.
@@ -105,7 +80,7 @@ static NSString *const kUnknownTabSymbol = @"music.note";
 static UIImage *glyphFor(NSDictionary *entry, BOOL active) {
     UIImage *image = SGRNavbarGlyph(entry, active);
     if (image) return image;
-    NSString *uri = entry[SGRNavbarURI] ?: SGRNavbarStockPage(entry[SGRNavbarID]);
+        NSString *uri = entry[SGRNavbarURI] ?: SGStockNavbarPage(entry[SGRNavbarID]);
     NSString *title = SGRNavbarEntryTitle(entry);
     NSDictionary *match = nil;
     for (NSDictionary *preset in tabPresets()) {
@@ -241,6 +216,8 @@ static const CGFloat kPreviewTitleShare = 0.45, kPreviewDetailShare = 0.3;   // 
     UILabel *_title, *_artist;
     UIStackView *_controls;
     UIView *_progress;
+    SGRBarControls _controlMode;
+    NSInteger _buttonSize, _artworkShape, _artistPosition;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -275,22 +252,34 @@ static const CGFloat kPreviewTitleShare = 0.45, kPreviewDetailShare = 0.3;   // 
 }
 
 - (void)refresh {
-    _cover.hidden = SGHidden(SGRHideBarCover);
-    _progress.hidden = SGHidden(SGRHideBarProgress);
+    BOOL hideCover = SGHidden(SGRHideBarCover), hideProgress = SGHidden(SGRHideBarProgress);
     SGRBarArtists artistMode = SGInt(SGRKeyBarArtists, SGRBarArtistsAll);
     BOOL showArtist = artistMode != SGRBarArtistsNone && SGHidden(SGRKeyBarInlineArtist);
-    _artist.hidden = !showArtist;
+    NSInteger shape = SGInt(SGRKeyBarArtworkShape, NSNotFound);
+    NSInteger position = SGInt(SGRKeyBarArtistPosition, SGRBarArtistUnder);
+    if (_cover.hidden != hideCover || _progress.hidden != hideProgress || _artist.hidden != !showArtist ||
+        _artworkShape != shape || _artistPosition != position) {
+        _cover.hidden = hideCover;
+        _progress.hidden = hideProgress;
+        _artist.hidden = !showArtist;
+        _artworkShape = shape;
+        _artistPosition = position;
+        [self setNeedsLayout];
+    }
+    SGRBarControls controls = SGInt(SGRKeyBarInlineControls, SGRBarPlayOnly);
+    NSInteger sizeChoice = SGInt(SGRKeyBarButtonSize, SGRBarButtonSizeStandard);
+    if (_controls.arrangedSubviews.count && _controlMode == controls && _buttonSize == sizeChoice) return;
+    _controlMode = controls;
+    _buttonSize = sizeChoice;
     for (UIView *sub in _controls.arrangedSubviews) {
         [_controls removeArrangedSubview:sub];
         [sub removeFromSuperview];
     }
-    SGRBarControls controls = SGInt(SGRKeyBarInlineControls, SGRBarPlayOnly);
     NSMutableArray<NSString *> *symbols = [NSMutableArray array];
     if (controls == SGRBarPreviousPlayNext) [symbols addObject:@"backward.fill"];
     if (controls == SGRBarPlayLike) [symbols addObject:@"heart.fill"];
     [symbols addObject:@"play.fill"];
     if (controls >= SGRBarPlayNext) [symbols addObject:@"forward.fill"];
-    NSInteger sizeChoice = SGInt(SGRKeyBarButtonSize, SGRBarButtonSizeStandard);
     CGFloat pointSize = sizeChoice == SGRBarButtonSizeCompact ? 11 : sizeChoice == SGRBarButtonSizeLarge ? 15 : 13;
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:pointSize weight:UIImageSymbolWeightSemibold];
     for (NSString *name in symbols) {
@@ -315,7 +304,7 @@ static const CGFloat kPreviewTitleShare = 0.45, kPreviewDetailShare = 0.3;   // 
         CGRect coverFrame = CGRectMake(leadX, (height - coverSide) / 2, coverSide, coverSide);
         if (rtl) coverFrame.origin.x = bounds.size.width - CGRectGetMaxX(coverFrame);
         _cover.frame = coverFrame;
-        SGRBarArtworkShape shape = SGInt(SGRKeyBarArtworkShape, SGRBarDefaultArtworkShape(self.window));
+        NSInteger shape = _artworkShape == NSNotFound ? SGRBarDefaultArtworkShape(self.window) : _artworkShape;
         _cover.layer.cornerRadius = shape == SGRBarArtworkShapeCircle ? coverSide / 2 : 6;
         leadX += coverSide + 8;
     }
@@ -325,7 +314,7 @@ static const CGFloat kPreviewTitleShare = 0.45, kPreviewDetailShare = 0.3;   // 
     _controls.frame = ctrlFrame;
     CGFloat textWidth = MAX(0, bounds.size.width - leadX - ctrlSize.width - pad - 8);
     CGFloat titleH = ceil(_title.font.lineHeight), artistH = ceil(_artist.font.lineHeight);
-    BOOL beside = SGInt(SGRKeyBarArtistPosition, SGRBarArtistUnder) == SGRBarArtistBeside;
+    BOOL beside = _artistPosition == SGRBarArtistBeside;
     if (!_artist.hidden && beside) {
         CGFloat titleW = MIN(ceil([_title.text sizeWithAttributes:@{NSFontAttributeName: _title.font}].width), textWidth * 0.6);
         CGFloat artistW = MAX(0, textWidth - titleW - 4);
@@ -380,9 +369,10 @@ static const CGFloat kPreviewTitleShare = 0.45, kPreviewDetailShare = 0.3;   // 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     _rows = [UIView new];
-    _rows.backgroundColor = UIColor.blackColor;
     _rows.clipsToBounds = YES;
     [self addSubview:_rows];
+    [self restyleRows];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(restyleRows) name:SGPageThemeDidChange object:nil];
     _fade = [SGRBarBackdrop new];
     [self addSubview:_fade];
     _main = previewBar();
@@ -396,6 +386,13 @@ static const CGFloat kPreviewTitleShare = 0.45, kPreviewDetailShare = 0.3;   // 
     self.isAccessibilityElement = YES;
     self.accessibilityLabel = SGL(@"settings.tabbar.preview.a11y", @"Tab bar preview");
     return self;
+}
+
+// Its rows are made in the theme's colors, so the next layout makes them again.
+- (void)restyleRows {
+    _rows.backgroundColor = SGPageBackground();
+    [_rows.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    [self setNeedsLayout];
 }
 
 // As many rows as the height takes, made once each and kept.
@@ -415,7 +412,7 @@ static const CGFloat kPreviewTitleShare = 0.45, kPreviewDetailShare = 0.3;   // 
     BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     [_rows.subviews enumerateObjectsUsingBlock:^(UIView *row, NSUInteger i, BOOL *stop) {
         row.frame = CGRectMake(0, i * kPreviewRow, width, kPreviewRow);
-        CGFloat margin = SGRSideMargin, middle = kPreviewRow / 2;
+        CGFloat margin = self.layoutMargins.left, middle = kPreviewRow / 2;
         CGFloat room = width - 2 * margin - kPreviewCover - SGRGrid;
         CGFloat textX = margin + kPreviewCover + SGRGrid;
         CGRect cover = CGRectMake(margin, middle - kPreviewCover / 2, kPreviewCover, kPreviewCover);
@@ -458,13 +455,8 @@ static NSArray<UITabBarItem *> *itemsFor(NSArray<NSDictionary *> *entries, BOOL 
     BOOL names = !SGHidden(SGRKeyNavbarHideLabels);
     NSArray *main = groups[0], *apart = groups[1];
     if (_collapsed) {
-        NSArray<NSDictionary *> *all = [main arrayByAddingObjectsFromArray:apart];
-        NSDictionary *trailing = previewTrailingEntry(main, apart);
-        NSDictionary *leading = nil;
-        for (NSDictionary *entry in all) {
-            if (entry != trailing) { leading = entry; break; }
-        }
-        if (!leading) leading = all.firstObject;
+        NSDictionary *trailing = SGRCollapsedTrailingEntry(main, apart);
+        NSDictionary *leading = SGRCollapsedLeading(main, apart, nil, trailing);
         NSArray *leadItems = leading ? @[leading] : @[];
         NSArray *trailItems = (trailing && trailing != leading) ? @[trailing] : @[];
         [_main setItems:itemsFor(leadItems, NO) animated:NO];
@@ -538,23 +530,18 @@ static NSArray<UITabBarItem *> *itemsFor(NSArray<NSDictionary *> *entries, BOOL 
     CGFloat range = SGRBackdropValue(SGRKeyNavbarRange);
     _fade.frame = CGRectMake(0, CGRectGetMinY(bars) - range, bounds.size.width, barHeight + range);
     if (_collapsed) {
-        CGFloat circle = SGRBarApartItemWidthPt;
-        CGFloat inset = SGRBarPlatterInsetPt;
-        CGFloat gap = 8;
         BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-        CGRect lead = CGRectMake(inset, CGRectGetMinY(bars), circle, barHeight);
-        CGRect trail = CGRectMake(bounds.size.width - inset - circle, CGRectGetMinY(bars), circle, barHeight);
-        if (rtl) { CGRect tmp = lead; lead = trail; trail = tmp; }
-        _main.frame = lead;
-        _apart.frame = trail;
-        CGFloat capLeft = rtl ? (_apart.hidden ? inset : CGRectGetMaxX(trail) + gap) : CGRectGetMaxX(lead) + gap;
-        CGFloat capRight = rtl ? CGRectGetMinX(lead) - gap : (_apart.hidden ? bounds.size.width - inset : CGRectGetMinX(trail) - gap);
+        SGRCollapsedFrames frames = SGRCollapsedBarFrames(bars, rtl, !_apart.hidden, SGRBarApartItemWidthPt);
+        _main.frame = frames.leading;
+        _apart.frame = frames.trailing;
         CGFloat capH = MIN(barHeight - 4, 48);
-        _miniCapsule.frame = CGRectMake(capLeft, CGRectGetMidY(bars) - capH / 2, MAX(40, capRight - capLeft), capH);
         for (UITabBar *bar in @[_main, _apart]) {
             [bar layoutIfNeeded];
             SGRShrinkTabTitles(bar);
         }
+        UIView *plate = SGFirstView(_main, ^BOOL(UIView *v) { return !v.hidden && SGClassNamed(v.class, @"PlatterView"); });
+        CGFloat middle = CGRectGetMidY(plate ? SGFrameIn(plate, self) : bars);
+        _miniCapsule.frame = CGRectMake(frames.slot.origin.x, middle - capH / 2, MAX(40, frames.slot.size.width), capH);
         return;
     }
     CGRect main, apart;
@@ -750,7 +737,7 @@ static BOOL tabSection(NSInteger section) {
 }
 
 enum {
-    SGRActionHaptics, SGRActionKeyboard, SGRActionStartPage, SGRActionTaps,
+    SGRActionHaptics, SGRActionStartPage, SGRActionTaps,
     SGRActionCollapsedLink, SGRActionCollapsedTrailing, SGRActionCount
 };
 
@@ -776,10 +763,10 @@ static NSMutableArray<SGModRow *> *editorRows(NSInteger count) {
     SGRNavbarGroups *_groups;
     BOOL _fallback, _reordering, _reloadPending, _applyingUndo;
     SGRTabBarPreview *_preview;
+    BOOL _miniRefreshPending;
     UISegmentedControl *_modeControl;
     UIView *_header;
     SGRLabelCard *_withNames, *_iconsOnly;
-    SGModRow *_tint;
     BOOL _slim, _compact;
     NSMutableArray<NSDictionary *> *_undoStack, *_redoStack;
     UIBarButtonItem *_undoButton, *_redoButton;
@@ -807,6 +794,15 @@ static const NSUInteger kMaxUndoDepth = 50;
     for (SGModRow *row in fade) row.visible = ^BOOL { return !SGRSystemTabBarOn(); };
     sections[SGRNavbarSectionFade] = SGSection(nil, fade);
     sections[SGRNavbarSectionMiniPlayer] = SGSection(SGL(@"settings.player.mini_player.header", @"Mini player"), SGRNowPlayingBarRows(nil));
+    dispatch_block_t refreshTint = ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:SGRKeyTabTint object:nil];
+    };
+    SGModRow *tint = SGRGlassColorRow(SGRBarTintTitle(), SGRKeyTabTint, SGRKeyTabTintAccent, SGRKeyTabTintCustom, refreshTint);
+    SGModRow *translucent = SGOptionRow(SGL(@"settings.tabbar.translucent.title", @"Translucent tab bar"),
+        SGL(@"settings.tabbar.translucent.subtitle", @"Keep Liquid Glass translucent when using a theme"), SGRKeyTabTintTranslucent);
+    translucent.changed = ^(BOOL on) { refreshTint(); };
+    for (SGModRow *row in @[tint, translucent]) row.visible = ^BOOL { return !SGRLookNow() || SGRSystemTabBarOn(); };
+    sections[SGRNavbarSectionTint] = SGSection(nil, @[tint, translucent]);
     if (!(self = [super initWithTitle:SGL(@"settings.tabbar.combined", @"Tab bar & mini player") intro:nil sections:sections footer:nil])) return nil;
     weakSelf = self;
     _undoStack = [NSMutableArray array];
@@ -850,9 +846,6 @@ static const NSUInteger kMaxUndoDepth = 50;
     [self updateUndoButtons];
     _withNames = [[SGRLabelCard alloc] initWithTitle:SGL(@"settings.tabbar.labels.icons_and_names", @"Icons and names") names:YES];
     _iconsOnly = [[SGRLabelCard alloc] initWithTitle:SGL(@"settings.tabbar.labels.icons_only", @"Icons only") names:NO];
-    _tint = SGRGlassColorRow(SGRBarTintTitle(), SGRKeyTabTint, SGRKeyTabTintAccent, SGRKeyTabTintCustom, ^{
-        [NSNotificationCenter.defaultCenter postNotificationName:SGRKeyTabTint object:nil];
-    });
     for (SGRLabelCard *card in @[_withNames, _iconsOnly]) [card addTarget:self action:@selector(labelsPicked:) forControlEvents:UIControlEventTouchUpInside];
     for (NSNotificationName name in @[SGRNavbarStockDidChange, SGRRadioPlacementChanged])
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(compositionDidChange:) name:name object:nil];
@@ -860,7 +853,16 @@ static const NSUInteger kMaxUndoDepth = 50;
 }
 
 - (void)defaultsDidChange:(NSNotification *)note {
-    if (_preview.collapsed) [_preview refreshMiniCapsule];
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self defaultsDidChange:nil]; });
+        return;
+    }
+    if (_miniRefreshPending || !_preview.collapsed) return;
+    _miniRefreshPending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_miniRefreshPending = NO;
+        if (self->_preview.collapsed) [self->_preview refreshMiniCapsule];
+    });
 }
 
 - (void)previewModeChanged:(UISegmentedControl *)control {
@@ -960,12 +962,12 @@ static const NSUInteger kMaxUndoDepth = 50;
     [super viewWillLayoutSubviews];
     UITableView *table = self.tableView;
     CGFloat width = table.bounds.size.width;
-    UIEdgeInsets sides = SGPageColumnSides(table);
-    CGFloat column = width - sides.left - sides.right;
+    UIEdgeInsets sides = SGPageColumnSides(table), margins = table.layoutMargins;
+    CGFloat column = width - sides.left - sides.right, card = width - margins.left - margins.right;
+    _preview.layoutMargins = UIEdgeInsetsMake(0, margins.left - sides.left, 0, margins.right - sides.right);   // its rows start with the cards
     CGFloat height = [_preview sizeThatFits:CGSizeMake(column, CGFLOAT_MAX)].height;
     _preview.frame = CGRectMake(sides.left, 8, column, height);
-    CGFloat segHeight = [_modeControl sizeThatFits:CGSizeMake(column, 32)].height;
-    _modeControl.frame = CGRectMake(sides.left, CGRectGetMaxY(_preview.frame) + 10, column, segHeight);
+    _modeControl.frame = CGRectMake(margins.left, CGRectGetMaxY(_preview.frame) + 10, card, SGFitSegments(_modeControl, card));
     CGSize size = CGSizeMake(width, CGRectGetMaxY(_modeControl.frame) + 8);
     if (table.tableHeaderView == _header && CGSizeEqualToSize(_header.bounds.size, size)) return;
     _header.frame = (CGRect){CGPointZero, size};
@@ -1020,11 +1022,10 @@ static const NSUInteger kMaxUndoDepth = 50;
 }
 
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (section == SGRNavbarSectionMiniPlayer || section == SGRNavbarSectionFade || section == SGRNavbarSectionActions)
+    if (section == SGRNavbarSectionMiniPlayer || section == SGRNavbarSectionTint || section == SGRNavbarSectionFade || section == SGRNavbarSectionActions)
         return [super tableView:table numberOfRowsInSection:section];
     if (tabSection(section)) return [self group:section].count + 1;
-    if (section == SGRNavbarSectionSymbols && SGBelowiOS26()) return 2;
-    if (section == SGRNavbarSectionTint && SGRLookNow() && !SGRSystemTabBarOn()) return 0;
+    if (section == SGRNavbarSectionSymbols && SGBelowiOS26() && !SGRLookNow()) return 2;
     return section == SGRNavbarSectionLinks ? 2 : 1;
 }
 
@@ -1150,6 +1151,8 @@ static const NSUInteger kMaxUndoDepth = 50;
     value.textColor = SGGrey();
     value.font = SGMonospacedDigitsFont(SGTitleFont());
     [value setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [value setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    label.textColor = SGPagePrimary();
     label.text = title;
     UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:@[label, value]];
     line.spacing = 8;
@@ -1157,7 +1160,8 @@ static const NSUInteger kMaxUndoDepth = 50;
     slider.tintColor = SGRAccent();
     slider.accessibilityLabel = title;
     slider.maximumValue = SGRBackdropMaximum(key);
-    slider.value = SGRBackdropValue(key);
+    __block NSInteger applied = SGRBackdropValue(key);
+    slider.value = applied;
     slider.enabled = SGEnabled(SGRKeyNavbarFade);
     NSString *unit = [key isEqual:SGRKeyNavbarRange] ? @" pt" : @"%";
     slider.accessibilityValue = value.text = [NSString stringWithFormat:@"%.0f%@", slider.value, unit];
@@ -1165,6 +1169,8 @@ static const NSUInteger kMaxUndoDepth = 50;
     [slider addAction:[UIAction actionWithHandler:^(UIAction *action) {
         UISlider *sender = action.sender;
         NSInteger number = lroundf(sender.value);
+        if (applied == number) return;
+        applied = number;
         sender.accessibilityValue = value.text = [NSString stringWithFormat:@"%ld%@", (long)number, unit];
         SGSetInt(key, number);
         SGRRefreshBarFade();
@@ -1187,9 +1193,8 @@ static const NSUInteger kMaxUndoDepth = 50;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
-    if (path.section == SGRNavbarSectionMiniPlayer) return [super tableView:table cellForRowAtIndexPath:path];
+    if (path.section == SGRNavbarSectionMiniPlayer || path.section == SGRNavbarSectionTint) return [super tableView:table cellForRowAtIndexPath:path];
     if (path.section == SGRNavbarSectionLabels) return [self labelsCell:table];
-    if (path.section == SGRNavbarSectionTint) return _tint.cell(table);
     if (tabSection(path.section)) {
         if (path.row < (NSInteger)[self group:path.section].count) return [self tabCell:table at:path];
         // A permanent insertion slot lets UIKit target an empty section during interactive reordering.
@@ -1201,6 +1206,13 @@ static const NSUInteger kMaxUndoDepth = 50;
         if (path.row == SGRFadeBlur) return [self sliderCellForKey:SGRKeyNavbarBlur title:SGL(@"settings.tabbar.blur", @"Backdrop blur")];
         if (path.row == SGRFadeStrength) return [self sliderCellForKey:SGRKeyNavbarStrength title:SGL(@"settings.tabbar.strength", @"Fade strength")];
         if (path.row == SGRFadeRange) return [self sliderCellForKey:SGRKeyNavbarRange title:SGL(@"settings.tabbar.range", @"Height above the bar")];
+#if SG_CLOVER
+        if (path.row == SGRFadeShader) {
+            UITableViewCell *cell = [super tableView:table cellForRowAtIndexPath:path];
+            cell.accessibilityTraits = UIAccessibilityTraitButton;
+            return cell;
+        }
+#endif
     }
     UITableViewCell *cell = SGDequeueCell(table, @"navbar");
     switch (path.section) {
@@ -1219,7 +1231,8 @@ static const NSUInteger kMaxUndoDepth = 50;
                            SGL(@"settings.tabbar.lens_accent.subtitle", @"Icons and names glow only inside the tab lens; white outside"), nil, nil);
                 UISwitch *toggle = [UISwitch new];
                 toggle.onTintColor = SGAccentFill();
-                toggle.on = SGHidden(SGRKeyNavbarLensAccent);
+                toggle.enabled = SGCurrentVisualMode() == SGModeNormal;
+                toggle.on = !toggle.enabled || SGHidden(SGRKeyNavbarLensAccent);
                 [toggle addTarget:self action:@selector(lensToggled:) forControlEvents:UIControlEventValueChanged];
                 cell.accessoryView = toggle;
                 break;
@@ -1248,7 +1261,8 @@ static const NSUInteger kMaxUndoDepth = 50;
                 NSString *picked = [NSUserDefaults.standardUserDefaults stringForKey:SGRKeyNavbarCollapsedTrailing] ?: @"";
                 NSUInteger idx = [ids indexOfObject:picked];
                 NSString *currentTitle = idx != NSNotFound ? titles[idx] : titles.firstObject;
-                SGFillCell(cell, SGL(@"settings.tabbar.collapsed_trailing.title", @"Collapsed trailing tab"), nil, nil, nil);
+                NSString *title = SGL(@"settings.tabbar.collapsed_trailing.title", @"Collapsed trailing tab");
+                SGFillCell(cell, title, nil, nil, nil);
                 __weak typeof(self) weakSelf = self;
                 NSMutableArray<UIAction *> *menuActions = [NSMutableArray array];
                 for (NSUInteger i = 0; i < titles.count; i++) {
@@ -1266,23 +1280,11 @@ static const NSUInteger kMaxUndoDepth = 50;
                     act.state = (i == (idx != NSNotFound ? idx : 0)) ? UIMenuElementStateOn : UIMenuElementStateOff;
                     [menuActions addObject:act];
                 }
-                UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-                UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
-                cfg.title = currentTitle;
-                cfg.baseForegroundColor = SGGrey();
-                cfg.image = [UIImage systemImageNamed:@"chevron.up.chevron.down" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold]];
-                cfg.imagePlacement = NSDirectionalRectEdgeTrailing;
-                cfg.imagePadding = 4;
-                cfg.contentInsets = NSDirectionalEdgeInsetsZero;
-                button.configuration = cfg;
-                button.menu = [UIMenu menuWithChildren:menuActions];
-                button.showsMenuAsPrimaryAction = YES;
-                [button sizeToFit];
-                cell.accessoryView = button;
+                SGEndWithMenu(cell, SGMenuButton(title, currentTitle, SGValueGoesUnder(table, cell, currentTitle, SGMenuEnd, NO), menuActions), currentTitle);
                 break;
             }
             if (path.row == SGRActionStartPage) {
-                SGFillStartPageCell(cell, SGRNavbarShownTabs);
+                SGFillStartPageCell(table, cell, SGRNavbarShownTabs);
                 break;
             }
             if (path.row == SGRActionTaps) {
@@ -1292,16 +1294,13 @@ static const NSUInteger kMaxUndoDepth = 50;
                 cell.accessibilityTraits = UIAccessibilityTraitButton;
                 break;
             }
-            BOOL haptics = path.row == SGRActionHaptics;
-            NSString *key = haptics ? SGRKeyNavbarHaptics : SGRKeyNavbarKeyboard;
-            SGFillCell(cell, haptics ? SGL(@"settings.tabbar.haptics", @"Vibrate when switching tabs") :
-                       SGL(@"settings.tabbar.keyboard", @"Open keyboard on Search"),
-                       haptics ? SGL(@"settings.sponsorblock.haptic_note", @"Uses Vibrations > Controls.") : nil, nil, nil);
+            SGFillCell(cell, SGL(@"settings.tabbar.haptics", @"Vibrate when switching tabs"),
+                       SGL(@"settings.sponsorblock.haptic_note", @"Uses Vibrations > Controls."), nil, nil);
             UISwitch *toggle = [UISwitch new];
             toggle.onTintColor = SGAccentFill();
-            toggle.on = SGFlag(key, haptics);
+            toggle.on = SGEnabled(SGRKeyNavbarHaptics);
             [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
-                SGSetEnabled(key, ((UISwitch *)action.sender).on);
+                SGSetEnabled(SGRKeyNavbarHaptics, ((UISwitch *)action.sender).on);
             }] forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = toggle;
             break;
@@ -1313,16 +1312,6 @@ static const NSUInteger kMaxUndoDepth = 50;
                 cell.accessibilityTraits = UIAccessibilityTraitButton;
                 break;
             }
-#if SG_CLOVER
-            if (path.row == SGRFadeShader) {
-                SGModRow *row = self.sections[path.section].rows[path.row];
-                SGFillCell(cell, row.title, row.value(), nil, row.symbol);
-                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-                cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-                cell.accessibilityTraits = UIAccessibilityTraitButton;
-                break;
-            }
-#endif
             UISwitch *toggle = [UISwitch new];
             toggle.onTintColor = SGAccentFill();
             SGFillCell(cell, SGL(@"settings.tabbar.fade.title", @"Fade under the bar"),
@@ -1445,7 +1434,7 @@ static const NSUInteger kMaxUndoDepth = 50;
 }
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
-    if (path.section == SGRNavbarSectionMiniPlayer) {
+    if (path.section == SGRNavbarSectionMiniPlayer || path.section == SGRNavbarSectionTint) {
         [super tableView:table didSelectRowAtIndexPath:path];
         return;
     }

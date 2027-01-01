@@ -53,6 +53,7 @@ BOOL SGRedesignAvailable(void) { return ![NSProcessInfo.processInfo.arguments co
 BOOL SGRLegacyNowPlayingHeld(void) { return NO; }
 BOOL SGRTabBarMinimized(void) { return minimized; }
 void SGRSetTabBarMinimized(BOOL on, BOOL animated) { minimized = on; }
+BOOL SGRUIKitTabBarOn(void) { return NO; }
 
 NSString *const SGRNavbarIcon = @"icon", *const SGRNavbarIconSet = @"set";
 NSString *SGL(NSString *key, NSString *english) { return english; }
@@ -64,7 +65,7 @@ static NSString *stockSymbol(NSString *title, UIView *icon) { return nil; }
 static UIImage *symbolGlyph(NSString *symbol, BOOL active) { return nil; }
 static UIImage *stockGlyph(NSString *symbol, BOOL active) { return nil; }
 static NSString *tabTitle(UIView *view, UILabel *label) { return label.text; }
-static UIColor *SGRBarSelectedInk(void) { return UIColor.whiteColor; }
+static void SGRStyleTabBar(UITabBar *bar) { bar.tintColor = UIColor.whiteColor; }
 
 @interface SGRSystemTabBar : UITabBar
 @property (nonatomic, weak) UIView *stockBar;

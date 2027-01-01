@@ -24,6 +24,13 @@
 #import "Settings/SGModPage.h"
 #import "Redesigned/Kit/SGRMiniatures.h"
 #import "Redesigned/Kit/SGRHeaderInfo.h"
+#import "Redesigned/Kit/SGRField.h"
+#import "Redesigned/Kit/SGRAnimatedCovers.h"
+#import "Redesigned/Kit/SGRPlayingBarsView.h"
+#import "Redesigned/Kit/SGRSideways.h"
+#import "Redesigned/Kit/SGRHeroVeil.h"
+#import "Redesigned/Navigation/PageZoom.h"
+#import "Redesigned/Album/SGRCoverBeside.h"
 #import "Shared/TrackColors/TrackColorSettings.h"
 #import "Native/Appearance/Appearance.h"
 #import "Redesigned/Kit/SGRAccent.h"
@@ -32,6 +39,7 @@
 #import "Shared/ContextMenu/MenuLayout.h"
 #import "Shared/Fonts/Fonts.h"
 #import "App/SGFontPreview.h"
+#import "App/Appearance/Studio.h"
 
 extern void (^harnessCover)(UIImage *);
 
@@ -94,6 +102,101 @@ static UIView *legacyBarFixture(NSString *name, CGRect frame) {
         objc_registerClassPair(cls);
     }
     return [[cls alloc] initWithFrame:frame];
+}
+
+static NSArray<UIView *> *platesIn(UIView *content) {
+    NSMutableArray<UIView *> *plates = [NSMutableArray array];
+    for (UIView *v in content.subviews) if (SGRIsGlassShape(v.subviews.firstObject)) [plates addObject:v];
+    return plates;
+}
+
+// Back in UIKit's own bar, laid out as iOS 16 does: a 33pt button 8pt in from the edge, with the chevron's middle 20pt from it.
+static void checkPageBack(UINavigationBar *bar) {
+    CGFloat width = bar.bounds.size.width;
+    UIView *content = legacyBarFixture(@"_UINavigationBarContentView", bar.bounds);
+    UIToolbar *toolbar = [[UIToolbar alloc] initWithFrame:bar.bounds];
+    toolbar.items = @[[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.backward"] style:UIBarButtonItemStylePlain target:nil action:nil]];
+    [bar addSubview:toolbar];
+    [toolbar layoutIfNeeded];
+    NSMutableArray *found = [NSMutableArray array];
+    findViews(toolbar, NSClassFromString(@"_UIButtonBarButton"), found);
+    UIView *back = found.firstObject;
+    HARNESS_CHECK(back);
+    [toolbar removeFromSuperview];
+    back.translatesAutoresizingMaskIntoConstraints = YES;
+    NSMutableArray<UIImageView *> *glyphs = [NSMutableArray array];
+    findViews(back, UIImageView.class, glyphs);
+    [glyphs filterUsingPredicate:[NSPredicate predicateWithFormat:@"image != nil AND hidden == NO"]];
+    UIView *chevron = glyphs.firstObject;
+    HARNESS_CHECK(chevron && chevron.superview != back);
+    UIView *stack = legacyBarFixture(@"_UIButtonBarStackView", CGRectZero), *title = legacyBarFixture(@"_UINavigationBarTitleControl", CGRectZero),
+           *outgoing = legacyBarFixture(@"_UINavigationBarTitleControl", CGRectZero);
+    UIButton *trailing = [[UIButton alloc] initWithFrame:CGRectMake(0, 0, 44, 44)];
+    UILabel *name = [UILabel new];
+    name.text = @"A settings page whose title is as long as the bar";
+    [title insertSubview:name atIndex:0];
+    [stack addSubview:trailing];
+    for (UIView *part in @[back, stack, title]) [content addSubview:part];
+    [bar addSubview:content];
+    for (NSNumber *rtl in @[@NO, @YES]) {
+        BOOL mirrored = rtl.boolValue;
+        content.semanticContentAttribute = mirrored ? UISemanticContentAttributeForceRightToLeft : UISemanticContentAttributeForceLeftToRight;
+        back.transform = CGAffineTransformIdentity;
+        back.bounds = CGRectMake(0, 0, 33, 44);
+        back.center = CGPointMake(mirrored ? width - 24.5 : 24.5, 22);
+        chevron.superview.center = CGPointMake(mirrored ? 21 : 12, 22);
+        stack.frame = CGRectMake(mirrored ? 8 : width - 52, 0, 44, 44);
+        CGFloat circle = mirrored ? width - 32 : 32;
+        for (NSNumber *span in @[@40, @(width - 94)]) {
+            // The short title rests in the middle; the long one takes everything UIKit has between its buttons.
+            title.frame = CGRectMake((width - span.doubleValue) / 2, 0, span.doubleValue, 44);
+            name.frame = title.bounds;
+            for (int pass = 0; pass < 2; pass++) [content layoutSubviews];
+            NSArray<UIView *> *plates = platesIn(content);
+            HARNESS_CHECK(plates.count == 3);
+            CGFloat glyph = CGRectGetMidX([chevron convertRect:chevron.bounds toView:content]);
+            if (!CGRectEqualToRect(plates[0].frame, CGRectMake(circle - 22, 0, 44, 44)) || fabs(glyph - circle) > 0.5)
+                HARNESS_FAIL(@"page Back RTL %@: circle %@, chevron %.1f, expected %.1f", rtl, NSStringFromCGRect(plates[0].frame), glyph, circle);
+            HARNESS_CHECK(CGRectEqualToRect(plates[1].frame, stack.frame) && CGAffineTransformIsIdentity(stack.transform));
+            for (NSNumber *x in @[@(-20), @0, @20]) {
+                UIView *hit = [content hitTest:CGPointMake(circle + x.doubleValue, 22) withEvent:nil];
+                if (![hit isDescendantOfView:back])
+                    HARNESS_FAIL(@"page Back RTL %@, title %@: a touch %@ from the circle's middle reached %@", rtl, span, x, hit);
+            }
+            CGRect pill = plates[2].frame, line = [name convertRect:name.bounds toView:content];
+            HARNESS_CHECK(fabs(CGRectGetMidX(pill) - width / 2) <= 1 && CGRectGetMinX(pill) >= 60 && CGRectGetMaxX(pill) <= width - 60);
+            HARNESS_CHECK(CGRectGetMinX(line) >= CGRectGetMinX(pill) + 8 && CGRectGetMaxX(line) <= CGRectGetMaxX(pill) - 8);
+        }
+        // A push or pop has two titles in the bar: here one at rest, and one clear of the buttons or over Back.
+        title.frame = CGRectMake(width / 2 - 20, 0, 40, 44);
+        name.frame = title.bounds;
+        for (NSNumber *first in @[@YES, @NO]) {
+            [content insertSubview:outgoing atIndex:first.boolValue ? 0 : content.subviews.count];
+            for (NSNumber *clear in @[@YES, @NO]) {
+                CGFloat middle = clear.boolValue ? width / 2 + (mirrored ? 70 : -70) : circle;
+                outgoing.frame = CGRectMake(middle - 30, 0, 60, 44);
+                [content layoutSubviews];
+                NSUInteger resting = 0, sliding = 0;
+                NSArray<UIView *> *plates = platesIn(content);
+                for (UIView *plate in plates) {
+                    CGRect frame = plate.frame;
+                    if (!CGRectContainsRect(content.bounds, frame))
+                        HARNESS_FAIL(@"two titles RTL %@: plate %@ in %@", rtl, NSStringFromCGRect(frame), NSStringFromCGRect(content.bounds));
+                    if (frame.size.width == 64 && fabs(CGRectGetMidX(frame) - width / 2) <= 1) resting++;
+                    if (frame.size.width == 84 && fabs(CGRectGetMidX(frame) - middle) <= 1) sliding++;
+                }
+                HARNESS_CHECK(resting == 1 && sliding == clear.unsignedIntegerValue && plates.count == 3 + sliding);
+            }
+            [outgoing removeFromSuperview];
+        }
+        // A navigation item keeps a button that has left the bar.
+        HARNESS_CHECK(!CGAffineTransformIsIdentity(back.transform));
+        [back removeFromSuperview];
+        [content layoutSubviews];
+        HARNESS_CHECK(CGAffineTransformIsIdentity(back.transform));
+        [content insertSubview:back belowSubview:stack];
+    }
+    [content removeFromSuperview];
 }
 
 static NSInteger hex(NSString *text) {
@@ -216,12 +319,106 @@ static SGModRow *thumbed(SGModRow *row) {
     return row;
 }
 
+@interface StudioApplication : UIApplication
+@end
+@implementation StudioApplication
+- (NSString *)alternateIconName { return @"SGIcon_Retrine_Twilight"; }
+@end
+
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) UINavigationController *nav;
 @end
 
 @implementation AppDelegate
+
+- (void)checkStudio:(CGSize)size regular:(BOOL)regular scrolledAway:(BOOL)away {
+    self.window.traitOverrides.horizontalSizeClass = regular ? UIUserInterfaceSizeClassRegular : UIUserInterfaceSizeClassCompact;
+    self.window.traitOverrides.verticalSizeClass = UIUserInterfaceSizeClassRegular;
+    [self.window updateTraitsIfNeeded];
+    self.window.frame = (CGRect){CGPointZero, size};
+    [self.window layoutIfNeeded];
+    UITableView *table = self.table;
+    [table layoutIfNeeded];
+    HARNESS_CHECK(CGSizeEqualToSize(table.bounds.size, size));
+    UIView *header = table.tableHeaderView;
+    CGFloat margin = table.layoutMargins.left;
+    if (regular) HARNESS_CHECK(size.width - 2 * margin == 672);
+    UIView *preview = header.subviews.firstObject;
+    HARNESS_CHECK(CGRectGetMinX(preview.frame) == margin && CGRectGetMaxX(preview.frame) == size.width - margin);
+    NSUInteger strips = 0;
+    for (UIView *view in header.subviews) {
+        if (![view isKindOfClass:UIScrollView.class]) {
+            HARNESS_CHECK(CGRectGetMinX(view.frame) >= margin && CGRectGetMaxX(view.frame) <= size.width - margin);
+            continue;
+        }
+        UIScrollView *strip = (UIScrollView *)view;
+        CGFloat edge = regular ? margin : 0;
+        HARNESS_CHECK(strip.clipsToBounds && CGRectGetMinX(strip.frame) == edge && CGRectGetMaxX(strip.frame) == size.width - edge);
+        UIView *first = nil, *last = nil;
+        for (UIView *item in strip.subviews) {
+            if (![item isKindOfClass:UIControl.class] || item.hidden) continue;
+            if (!first || CGRectGetMinX(item.frame) < CGRectGetMinX(first.frame)) first = item;
+            if (!last || CGRectGetMaxX(item.frame) > CGRectGetMaxX(last.frame)) last = item;
+        }
+        CGFloat start = margin - (!regular && strips == 1 ? 11 : 0);
+        HARNESS_CHECK(last.accessibilityTraits & UIAccessibilityTraitSelected);
+        CGPoint offset = strip.contentOffset;
+        HARNESS_CHECK(offset.x >= 0 && offset.x <= strip.contentSize.width - strip.bounds.size.width);
+        if (away) HARNESS_CHECK(offset.x == 0);
+        else HARNESS_CHECK(CGRectContainsRect(strip.bounds, last.frame));
+        strip.contentOffset = CGPointZero;
+        HARNESS_CHECK(first && CGRectGetMinX([first convertRect:first.bounds toView:table]) == start);
+        HARNESS_CHECK(strip.scrollEnabled && strip.contentSize.width > strip.bounds.size.width);
+        strip.contentOffset = CGPointMake(strip.contentSize.width - strip.bounds.size.width, 0);
+        HARNESS_CHECK(CGRectGetMaxX([last convertRect:last.bounds toView:table]) == size.width - start);
+        strip.contentOffset = offset;
+        strips++;
+    }
+    HARNESS_CHECK(strips == 2);
+}
+
+- (void)checkAppearanceSwitches {
+    NSMutableDictionary *expected = [@{
+        SGRKeyAnimatedCoversEverywhere: @NO, SGRKeyPlayingBars: @NO, SGRKeyHeroScrollVeil: @NO,
+        SGRKeyMenuIcons: @YES, SGRKeyPageTitleWhenScrolled: @YES, SGRKeyPlayInPageColour: @YES,
+        SGRKeyPlayingTrackInPageColour: @YES
+    } mutableCopy];
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) expected[SGRKeyCoverBeside] = @YES;
+    else expected[SGRKeyAppLandscape] = @NO;
+    if (SGRedesignAvailable()) expected[SGRKeyPageZoom] = @NO;
+    else if (SGLegacyGlassAvailable()) expected[SGKeyLegacyGlass] = @NO;
+    if (SGRedesignAvailable() || SGLegacyGlassAvailable()) expected[SGRKeyGlassInteractive] = @YES;
+    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+    SGModPage *page = (id)self.nav.topViewController;
+    UITableView *table = page.tableView;
+    NSInteger section = 0;
+    for (SGModSection *group in page.sections) {
+        NSInteger index = 0;
+        for (SGModRow *row in group.rows) {
+            if (row.visible && !row.visible()) continue;
+            NSIndexPath *path = [NSIndexPath indexPathForRow:index++ inSection:section];
+            if (!row.key && !row.readSwitch) continue;
+            NSNumber *initial = expected[row.key];
+            HARNESS_CHECK(initial && ![store objectForKey:row.key]);
+            [table scrollToRowAtIndexPath:path atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
+            for (NSNumber *state in @[initial, @(!initial.boolValue)]) {
+                [table layoutIfNeeded];
+                UISwitch *toggle = (id)[table cellForRowAtIndexPath:path].accessoryView;
+                HARNESS_CHECK([toggle isKindOfClass:UISwitch.class] && toggle.enabled && toggle.on == state.boolValue);
+                toggle.on = !state.boolValue;
+                [toggle sendActionsForControlEvents:UIControlEventValueChanged];
+                HARNESS_CHECK([[store objectForKey:row.key] isEqual:@(!state.boolValue)]);
+                [table reloadData];
+            }
+            [store removeObjectForKey:row.key];
+            SGPrefsChanged();
+            [expected removeObjectForKey:row.key];
+        }
+        section++;
+    }
+    HARNESS_CHECK(!expected.count);
+}
 
 - (void)checkAppearance:(BOOL)native {
     extern NSUInteger legacyBackdrops;
@@ -266,7 +463,7 @@ static SGModRow *thumbed(SGModRow *row) {
     NSIndexPath *colors = [NSIndexPath indexPathForRow:[SGRMenuLayoutForKey(SGRKeyPlayerMenuLayout)[@"main"] indexOfObject:SGMenuTrackColors] inSection:0];
     NSIndexPath *more = [NSIndexPath indexPathForRow:0 inSection:1];
     NSIndexPath *hidden = [NSIndexPath indexPathForRow:0 inSection:2];
-    NSIndexPath *spotify = [NSIndexPath indexPathForRow:3 inSection:0];
+    NSIndexPath *spotify = [NSIndexPath indexPathForRow:[SGRMenuLayoutForKey(SGRKeyPlayerMenuLayout)[@"main"] indexOfObject:@"spotify"] inSection:0];
     HARNESS_CHECK([[table.delegate tableView:table targetIndexPathForMoveFromRowAtIndexPath:spotify
                          toProposedIndexPath:hidden] isEqual:spotify]);
     NSIndexPath *background = [NSIndexPath indexPathForRow:colors.row - 2 inSection:0];
@@ -327,7 +524,7 @@ static SGModRow *thumbed(SGModRow *row) {
     NSIndexPath *hidden = [NSIndexPath indexPathForRow:0 inSection:2];
     showMenuRow(table, moreFirst, ^{
         UITableViewCell *cell = [table cellForRowAtIndexPath:moreFirst];
-        HARNESS_CHECK([((UIListContentConfiguration *)cell.contentConfiguration).text isEqual:@"Hide song"]);
+        HARNESS_CHECK([((UIListContentConfiguration *)cell.contentConfiguration).text isEqual:@"Go to Artist"]);
         [table.delegate tableView:table didSelectRowAtIndexPath:moreFirst];
         HARNESS_CHECK([editor.value() isEqual:@"1 hidden"]);
         whenMenuRowVisible(table, hidden, ^{
@@ -346,6 +543,9 @@ static SGModRow *thumbed(SGModRow *row) {
 // Exercise the production look-specific sections and the shared font controls.
 - (UIViewController *)appearancePage {
     NSArray *sections = SGFlag(SGKeyRedesign, NO) ? SGRAppearanceSections() : SGNativeAppearanceSections();
+    NSArray *args = NSProcessInfo.processInfo.arguments;
+    if ([args containsObject:@"studio"] || [args containsObject:@"studio-check"])
+        return SGStudioAppearancePage(sections, nil, nil);
     return [[SGTrackColorPage alloc] initWithTitle:@"Appearance" intro:nil
         sections:[sections arrayByAddingObject:SGAppFontSection([SGFontPreview new])] footer:nil];
 }
@@ -459,6 +659,26 @@ static SGModRow *thumbed(SGModRow *row) {
         : [args containsObject:@"looks"] ? [self looksPage] : [args containsObject:@"pictures"] ? [self picturePage] : [self appearancePage]];
     self.window.rootViewController = self.nav;
     [self.window makeKeyAndVisible];
+    if ([args containsObject:@"studio"]) return YES;
+    if ([args containsObject:@"studio-check"]) {
+        HarnessWhen(@"Studio mounted", ^BOOL { return self.table.window.windowScene && self.table.tableHeaderView.window; }, ^{
+            BOOL redesign = [args containsObject:@"redesign"];
+            HARNESS_CHECK(SGRedesignedUI() == redesign && SGRedesignedUIStored() == redesign);
+            [self checkStudio:CGSizeMake(1194, 834) regular:YES scrolledAway:NO];
+            [self checkStudio:CGSizeMake(834, 1194) regular:YES scrolledAway:NO];
+            [self checkStudio:CGSizeMake(390, 844) regular:NO scrolledAway:NO];
+            [self checkStudio:CGSizeMake(1194, 834) regular:YES scrolledAway:NO];
+            for (UIView *view in self.table.tableHeaderView.subviews)
+                if ([view isKindOfClass:UIScrollView.class]) ((UIScrollView *)view).contentOffset = CGPointZero;
+            [self checkStudio:CGSizeMake(390, 844) regular:NO scrolledAway:YES];
+            [self checkStudio:CGSizeMake(834, 1194) regular:YES scrolledAway:YES];
+            if (redesign) [self checkAppearanceSwitches];
+            SGRestartPrepareExit();
+            puts("PASS Appearance column and strip scrolling across rotation and resize");
+            exit(0);
+        });
+        return YES;
+    }
     if ([args containsObject:@"font-preview"]) {
         HarnessWhen(@"Appearance", ^BOOL { return self.table.window && self.table.numberOfSections; }, ^{
             [self checkFontPreview];
@@ -476,7 +696,9 @@ static SGModRow *thumbed(SGModRow *row) {
     if ([args containsObject:@"header-back"]) {
         extern void HarnessCheckBackButton(UIView *);
         HarnessCheckBackButton(self.nav.view);
-        puts("PASS legacy header back button");
+        extern void HarnessCheckSearchHeader(UIView *);
+        HarnessCheckSearchHeader(self.nav.view);
+        puts("PASS legacy header back button and search header");
         exit(0);
     }
     if ([args containsObject:@"floating-bar"]) {
@@ -503,7 +725,7 @@ static SGModRow *thumbed(SGModRow *row) {
             for (UIView *v in barView.subviews) if ([v isKindOfClass:NSClassFromString(@"_UIBarBackground")]) background = v;
             HARNESS_CHECK(background);
             UIView *content = legacyBarFixture(@"_UINavigationBarContentView", barView.bounds);
-            UIView *title = legacyBarFixture(@"_UINavigationBarTitleControl", CGRectMake(80, 0, 26, 44));
+            UIView *title = legacyBarFixture(@"_UINavigationBarTitleControl", CGRectMake(100, 0, 26, 44));
             UIView *stack = legacyBarFixture(@"_UIButtonBarStackView", CGRectMake(0, 0, 44, 44));
             [stack addSubview:[[UIButton alloc] initWithFrame:stack.bounds]];
             [content addSubview:stack];
@@ -526,18 +748,21 @@ static SGModRow *thumbed(SGModRow *row) {
             UIView *back = buttons.firstObject;
             HARNESS_CHECK(back);
             [content addSubview:back];
+            // The toolbar's constraints would size it to its word, narrower than the circle.
+            back.translatesAutoresizingMaskIntoConstraints = YES;
             back.frame = CGRectMake(5, 0, 60, 44);
             [content insertSubview:title atIndex:0];
             [content layoutSubviews];
             HARNESS_CHECK(content.subviews.count >= 6);
-            UIView *backPlate = content.subviews[2];
-            HARNESS_CHECK(SGRIsGlassShape(backPlate.subviews.firstObject) &&
-                          CGSizeEqualToSize(backPlate.bounds.size, CGSizeMake(MAX(44, back.bounds.size.width), 44)) &&
-                          fabs(backPlate.center.x - back.center.x) <= 0.5 && fabs(backPlate.center.y - back.center.y) <= 0.5);
+            UIView *backPlate = content.subviews[1];
+            CGRect drawnBack = [back convertRect:back.bounds toView:content];
+            if (!SGRIsGlassShape(backPlate.subviews.firstObject) || !CGRectEqualToRect(backPlate.frame, CGRectMake(10, 0, 60, 44)) ||
+                !CGRectEqualToRect(drawnBack, CGRectMake(10, 0, 60, 44)))
+                HARNESS_FAIL(@"wide Back: plate %@, button %@ shifted %.2f, in %@", NSStringFromCGRect(backPlate.frame), NSStringFromCGRect(drawnBack), back.transform.tx, content.subviews);
             for (UIView *holder in holders) HARNESS_CHECK([content.subviews indexOfObject:holder] < 3);
             title.frame = CGRectMake(90, 0, 120, 44);
             [title layoutSubviews];
-            UIView *titlePlate = content.subviews.firstObject;
+            UIView *titlePlate = content.subviews[2];
             HARNESS_CHECK(CGRectEqualToRect(titlePlate.frame, CGRectMake(78, 0, 144, 44)));
             title.hidden = YES;
             [title layoutSubviews];
@@ -559,12 +784,17 @@ static SGModRow *thumbed(SGModRow *row) {
             [barView addSubview:content];
             [content layoutSubviews];
             HARNESS_CHECK(background.layer.mask);
+            checkPageBack(barView);
+            [content layoutSubviews];
             NSArray *remaining = [content.subviews subarrayWithRange:NSMakeRange(0, 2)];
+            HARNESS_CHECK(!CGAffineTransformIsIdentity(back.transform));
+            [back removeFromSuperview];
             [nav popToRootViewControllerAnimated:NO];
             [nav.view layoutIfNeeded];
             [barView layoutSubviews];
             for (UIView *holder in remaining) HARNESS_CHECK(!holder.superview);
             HARNESS_CHECK(!background.layer.mask && barView.overrideUserInterfaceStyle == UIUserInterfaceStyleLight);
+            HARNESS_CHECK(CGAffineTransformIsIdentity(back.transform));
             HARNESS_CHECK(nav.topViewController == other && nav.navigationBar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
             if (SGUseLegacyGlass()) {
                 puts("PASS legacy page bar plates, late title and pop cleanup");
@@ -784,6 +1014,7 @@ static SGModRow *thumbed(SGModRow *row) {
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class));
+        NSString *principal = [NSProcessInfo.processInfo.arguments containsObject:@"studio-check"] ? NSStringFromClass(StudioApplication.class) : nil;
+        return UIApplicationMain(argc, argv, principal, NSStringFromClass(AppDelegate.class));
     }
 }

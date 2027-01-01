@@ -1462,6 +1462,76 @@ static void checkCrossfades(void) {
     }
 }
 
+static void checkLiveToggle(void) {
+    SGDSPEngine *engine = SGDSPEngineCreate(kRate);
+    float left[137], right[137], previous = 0.2f;
+    bool smooth = true, drained = false;
+    SGDSPEngineRestart(engine);
+    for (unsigned at = 0; at < 3072;) {
+        unsigned count = MIN(137u, 1024u - at % 1024);
+        for (unsigned i = 0; i < count; ++i)
+            left[i] = right[i] = 0.2f + (at + i) / 8192.f;
+        drained = SGDSPEngineProcessLive(engine, left, right, count, at >= 2048);
+        for (unsigned i = 0; i < count; ++i) {
+            smooth &= left[i] >= 0.2f && fabsf(left[i] - previous) < 0.001f && left[i] == right[i];
+            previous = left[i];
+        }
+        at += count;
+        if (at == 2048) CHECK(previous == 0.2f + 1023 / 8192.f, "live effects adopt one block of delay");
+    }
+    CHECK(smooth && drained && previous == 0.2f + 3071 / 8192.f, "live toggles preserve sound and return smoothly to current input");
+    SGDSPEngineRestart(engine);
+    SGDSPEngineProcessEffects(engine, left, right, 137);
+    bool silent = true;
+    for (unsigned i = 0; i < 137; ++i) silent &= left[i] == 0 && right[i] == 0;
+    CHECK(silent, "stopped stream primes silence, not a delayed tail");
+    SGDSPEngineFree(engine);
+}
+
+static void checkPresetSwap(void) {
+    SGDSPEngine *engine = SGDSPEngineCreate(kRate);
+    enum { frames = kSGDSPEngineBlock };
+    float left[frames], right[frames], previous[2] = {0};
+    double worst = 0, minimum = INFINITY;
+    bool finite = true;
+    for (int block = 0; block < 48; block++) {
+        if (!(block % 8)) {
+            bool high = block % 16 == 0;
+            double eq[15] = {0}, dynamics[7] = {0};
+            eq[3] = eq[4] = high ? 7 : -7;
+            dynamics[1] = high ? 0.5 : -0.5;
+            SGDSPEngineSetEqualizer(engine, true, kEqFrequencies, eq);
+            SGDSPEngineSetCompander(engine, true, high ? 0.12 : 0.5, kCompanderFrequencies, dynamics);
+            SGDSPEngineSetBassBoost(engine, true, high ? 6 : 1);
+            SGDSPEngineSetCrossfeed(engine, true, high ? 2 : 0);
+            SGDSPEngineSetTube(engine, true, high ? 9 : -3);
+            SGDSPEngineSetReverb(engine, true, high ? 1 : 5, high ? 30 : 10);
+            SGDSPEngineSetStereoWide(engine, true, high ? 85 : 20);
+            SGDSPEngineSetAmbient(engine, true, SGDSPAmbientBrown, high ? 3 : 1);
+            SGDSPEngineSetOutput(engine, high ? 2 : -4, high ? -1 : -15, high ? 40 : 150);
+        }
+        for (int i = 0; i < frames; i++) {
+            double phase = 2 * M_PI * 157 * (block * frames + i) / kRate;
+            left[i] = 0.32 * sin(phase);
+            right[i] = 0.28 * sin(phase + 0.7);
+        }
+        SGDSPEngineProcess(engine, left, right, frames);
+        for (int c = 0; c < 2; c++) {
+            float *lane = c ? right : left;
+            double energy = 0;
+            for (int i = 0; i < frames; i++) {
+                finite &= isfinite(lane[i]) && fabs(lane[i]) <= 1;
+                if (block > 1) worst = fmax(worst, fabs(lane[i] - previous[c]));
+                previous[c] = lane[i];
+                energy += lane[i] * lane[i];
+            }
+            if (block > 1) minimum = fmin(minimum, sqrt(energy / frames));
+        }
+    }
+    CHECK(finite && minimum > 0.01 && worst < 0.06, "active preset swaps: finite %d, minimum block RMS %.5f, maximum sample jump %.5f", finite, minimum, worst);
+    SGDSPEngineFree(engine);
+}
+
 static void checkAllOn(Audio song) {
     printf("\nevery effect on\n");
     SGDSPEngine *engine = SGDSPEngineCreate(kRate);
@@ -1666,6 +1736,8 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         setvbuf(stdout, NULL, _IOLBF, 0);
         if (argc == 2 && !strcmp(argv[1], "ambient")) {
+            checkLiveToggle();
+            checkPresetSwap();
             checkFaults();
             checkBass();
             checkLiveprog();
@@ -1695,6 +1767,7 @@ int main(int argc, const char *argv[]) {
 #endif
         printf("song: %.1f s at %.0f Hz\n", song.frames / kRate, kRate);
         makeRoom();
+        checkPresetSwap();
         checkFaults();
         if (stressOnly) {
             checkConvolver(song);

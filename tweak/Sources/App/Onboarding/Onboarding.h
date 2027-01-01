@@ -1,6 +1,6 @@
 // Onboarding: a welcome page over Home the first time this build runs, in glass: Retrine's logo landing,
 // then a pick between the redesign (offered first on iOS 26) and Spotify's own look, a No ads switch that
-// turns Hide ads, Hide upsells and Spoof Premium on together (off leaves them alone), a separate SponsorBlock opt-in, pointers to what people
+// toggles Hide ads, Hide upsells and Spoof Premium together, a separate SponsorBlock opt-in, pointers to what people
 // miss in Mod Settings (tab placement, Lyrics, AirPods gestures and the Live Activity), and a line on holding
 // Home for Mod Settings. The look and those switches are read at launch, so a changed pick ends the
 // welcome in a restart. After an update instead, a What's new sheet lists what the version brought. The Mod page
@@ -46,3 +46,5 @@ void SGCheckEnvironmentOnce(void);
 
 // The tour's prominent glass button, also What's new's Continue.
 UIButton *SGOnboardingButton(NSString *title);
+// SGPresentDark in the appearance of the pages' theme, whose colors these sheets' text takes; dark without one.
+void SGPresentInPageTheme(UIViewController *controller);

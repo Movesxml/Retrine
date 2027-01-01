@@ -20,6 +20,8 @@
 #import "Shared/WireGuard/SGWGCredentials.h"
 #import "Shared/VitrineDJ/SGDJEleven.h"
 #import "Shared/SponsorBlock/SGSponsorBlockContribute.h"
+#import "Shared/WebRemote/WebRemote.h"
+#import "Shared/MusicRecognition/MusicRecognition.h"
 #if SG_WIREGUARD
 #import "Shared/WireGuard/SGWGCore.h"
 #endif
@@ -62,7 +64,9 @@ static void confirmReset(void) {
 static void confirmClearKeychain(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"settings.mod.keychain.alert.title", @"Delete Saved Keys?")
                                                                   message:[@[SGL(@"settings.mod.keychain.alert.message", @"Retrine removes lyrics and translation keys, the personal fanart.tv key, the Deezer ARL, and the WireGuard profile and proxy credentials. WireGuard and proxy settings are cleared. Spotify restarts if either connection is active."),
-                                                                             SGL(@"sponsorblock.clear", @"This also removes all private SponsorBlock IDs. They cannot be recovered.")] componentsJoinedByString:@"\n\n"]
+                                                                             SGL(@"sponsorblock.clear", @"This also removes all private SponsorBlock IDs. They cannot be recovered."),
+                                                                             SGL(@"recognition.forget", @"The AudD API key will also be deleted."),
+                                                                             SGL(@"webremote.clear", @"Web remote will turn off and its passcode will be deleted.")] componentsJoinedByString:@"\n\n"]
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"settings.mod.keychain.action.clear", @"Delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         // Every service is asked even after one refuses, so a locked Keychain leaves as little as possible behind.
@@ -76,6 +80,8 @@ static void confirmClearKeychain(void) {
         cleared &= SGDeezerForgetKey();
         cleared &= SGFanartSaveKey(nil);
         cleared &= SGSponsorBlockForgetUserIDs();
+        cleared &= SGWebRemoteForget();
+        cleared &= SGMusicForgetToken();
         BOOL networkCleared = SGWGForgetAllCredentials();
         cleared &= networkCleared;
         BOOL restart = NO;
@@ -140,7 +146,7 @@ static SGModRow *artistLogoStorage(void) {
             dispatch_async(dispatch_get_main_queue(), ^{ if (measurement == generation) size = value; });
         });
     };
-    return SGStatActionRow(title, nil, ^NSString *{ if (!size) measure(); return size; }, ^{
+    return SGWithStyle(SGStatActionRow(title, nil, ^NSString *{ if (!size) measure(); return size; }, ^{
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
             message:SGL(@"settings.mod.storage.logos.confirm", @"Remove all custom artist logos? Artists will use their automatic logo or name again.")
             preferredStyle:UIAlertControllerStyleAlert];
@@ -157,7 +163,7 @@ static SGModRow *artistLogoStorage(void) {
             }]];
         SGPresentDark(alert);
         [SGTopController() presentViewController:alert animated:YES completion:nil];
-    });
+    }), SGActionStyleErase);
 }
 
 static SGModRow *artistProfileStorage(void) {
@@ -165,7 +171,7 @@ static SGModRow *artistProfileStorage(void) {
     NSString *unavailable = SGL(@"settings.mod.storage.profiles.unavailable", @"Artist artwork is unavailable for this account.");
     __block SGAccountScope *measured;
     __block NSString *size;
-    return SGStatActionRow(title, nil, ^NSString *{
+    return SGWithStyle(SGStatActionRow(title, nil, ^NSString *{
         SGAccountScope *scope = SGAccountScope.current;
         if (!scope) return unavailable;
         if (measured != scope) {
@@ -205,7 +211,7 @@ static SGModRow *artistProfileStorage(void) {
             }]];
         SGPresentDark(alert);
         [SGTopController() presentViewController:alert animated:YES completion:nil];
-    });
+    }), SGActionStyleErase);
 }
 
 SGModPage *SGStoragePage(void) {
@@ -221,7 +227,7 @@ SGModPage *SGStoragePage(void) {
                 [NSByteCountFormatter stringFromByteCount:bytes countStyle:NSByteCountFormatterCountStyleFile]];
         });
     };
-    SGModRow *covers = SGStatActionRow(title, nil, ^NSString *{
+    SGModRow *covers = SGWithStyle(SGStatActionRow(title, nil, ^NSString *{
         if (!size) measure();
         return size;
     }, ^{
@@ -236,7 +242,7 @@ SGModPage *SGStoragePage(void) {
         }]];
         SGPresentDark(alert);
         [SGTopController() presentViewController:alert animated:YES completion:nil];
-    });
+    }), SGActionStyleErase);
     SGModRow *cacheLimit = SGNeedsRestart(SGSwitchRow(SGL(@"settings.mod.storage.limit", @"Show cache size limit"), nil, SGKeyShowCacheLimit));
     SGModRow *storage = SGActionRow(SGL(@"settings.mod.storage.open", @"Open Spotify storage settings"), nil, ^{
         SGOpenSpotifyURI([NSURL URLWithString:@"spotify:config:storage"]);
@@ -246,7 +252,7 @@ SGModPage *SGStoragePage(void) {
         showStorageAction((SGModPage *)SGLyricsSettingsPage(), SGL(@"settings.lyrics.offline.delete", @"Delete saved lyrics"));
     });
     NSString *erase = SGL(@"settings.stats.action.erase", @"Erase listening history");
-    SGModRow *history = SGActionRow(erase, nil, ^{
+    SGModRow *history = SGEraseRow(erase, nil, ^{
         showStorageAction((SGModPage *)SGListeningStatsPage(), erase);
     });
     return [[SGModPage alloc] initWithTitle:SGL(@"settings.mod.storage.title", @"Storage") intro:nil sections:@[
@@ -278,7 +284,8 @@ UIViewController *SGAboutPage(void) {
           SGL(@"settings.mod.language.ukrainian", @"Українська"),
           SGL(@"settings.mod.language.polish", @"Polski"),
           SGL(@"settings.mod.language.italian", @"Italiano"),
-          SGL(@"settings.mod.language.chinese_traditional", @"繁體中文")], 0);
+          SGL(@"settings.mod.language.chinese_traditional", @"繁體中文"),
+          SGL(@"settings.mod.language.german", @"Deutsch")], 0);
     language.needsRestart = YES;
     SGModRow *reset = SGWithSymbol(SGEraseRow(SGL(@"settings.mod.reset.title", @"Reset all settings"), nil, ^{ confirmReset(); }), @"trash");
     // Reset all removes the settings; the keys live in the Keychain, which it leaves alone, so this takes them.

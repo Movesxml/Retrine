@@ -23,15 +23,31 @@ static UIFont *tourFont(UIFontTextStyle style, CGFloat size, UIFontWeight weight
 @interface SGGlassView : UIView
 @end
 
-@implementation SGGlassView
+@implementation SGGlassView {
+    UIView *_light;
+}
 static char kPaneKey;
 - (void)layoutSubviews {
     [super layoutSubviews];
-    UIView *pane = SGGlassFor(self, &kPaneKey);
+    // Only iOS 26's own glass follows the appearance; the other panes are a fixed dark material.
+    if (!_light && self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight &&
+        (SGBelowiOS26() || SGGlassPaneKind() != SGPaneSystem)) {
+        _light = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialLight]];
+        _light.userInteractionEnabled = NO;
+        [self insertSubview:_light atIndex:0];
+    }
+    UIView *pane = _light ?: SGGlassFor(self, &kPaneKey);
     pane.frame = self.bounds;
     SGShapeGlass(pane, kCardRadius, NO);
 }
 @end
+
+void SGPresentInPageTheme(UIViewController *controller) {
+    SGPresentDark(controller);
+    if (!SGPageColors) return;
+    controller.overrideUserInterfaceStyle = SGPageColors.style;
+    controller.presentationController.overrideTraitCollection = [UITraitCollection traitCollectionWithUserInterfaceStyle:SGPageColors.style];
+}
 
 UIButton *SGOnboardingButton(NSString *title) {
     UIButtonConfiguration *config;
@@ -76,8 +92,7 @@ UIButton *SGOnboardingButton(NSString *title) {
 // A card's row: a symbol on a dim square, a name over a line of small gray text, and an accessory at the end.
 static UIStackView *cardRow(NSString *symbol, NSString *title, NSString *subtitle, UIView *accessory) {
     UIImageView *icon = SGSymbolView(symbol, 17, UIImageSymbolWeightSemibold, 36);
-    icon.tintColor = UIColor.whiteColor;
-    icon.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
+    icon.backgroundColor = [SGPagePrimary() colorWithAlphaComponent:0.10];
     icon.layer.cornerRadius = 10;
     icon.layer.cornerCurve = kCACornerCurveContinuous;
 
@@ -85,7 +100,7 @@ static UIStackView *cardRow(NSString *symbol, NSString *title, NSString *subtitl
     name.text = title;
     name.font = tourFont(UIFontTextStyleBody, 17, UIFontWeightSemibold);
     name.adjustsFontForContentSizeCategory = YES;
-    name.textColor = UIColor.whiteColor;
+    name.textColor = SGPagePrimary();
     UILabel *line = [UILabel new];
     line.text = subtitle;
     line.font = tourFont(UIFontTextStyleFootnote, 13, UIFontWeightRegular);
@@ -369,7 +384,7 @@ static NSArray<NSString *> *adKeys(void) {
 }
 
 static BOOL adFree(void) {
-    for (NSString *key in adKeys()) if (!SGHidden(key)) return NO;
+    for (NSString *key in adKeys()) if (!SGEnabled(key)) return NO;
     return YES;
 }
 
@@ -400,8 +415,8 @@ static BOOL adFree(void) {
     if (!(self = [super initWithNibName:nil bundle:nil])) return nil;
     self.modalPresentationStyle = UIModalPresentationOverFullScreen;
     self.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
-    // Its text is white, and the glass under it would take the system's appearance, light in light mode.
-    SGPresentDark(self);
+    // The glass under its text would take the system's appearance.
+    SGPresentInPageTheme(self);
     return self;
 }
 
@@ -475,7 +490,7 @@ static BOOL adFree(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
+    self.view.backgroundColor = [SGPageBackground() colorWithAlphaComponent:0.85];
 
     _logo = [SGTourLogo new];
     _logo.translatesAutoresizingMaskIntoConstraints = NO;
@@ -488,7 +503,7 @@ static BOOL adFree(void) {
     heading.text = SGL(@"settings.onboarding.look.heading", @"Pick your look.");
     heading.font = tourFont(UIFontTextStyleTitle1, 30, UIFontWeightBold);
     heading.adjustsFontForContentSizeCategory = YES;
-    heading.textColor = UIColor.whiteColor;
+    heading.textColor = SGPagePrimary();
     heading.numberOfLines = 0;
 
     NSString *redesign = glass ? SGL(@"settings.onboarding.look.redesigned.subtitle", @"Looks like Apple Music. Better lyrics, Live Activity.")
@@ -504,10 +519,9 @@ static BOOL adFree(void) {
     _legacy.selected = !redesigned;
     _note = [self noteView];
 
-    // No ads starts on the first time. On later visits it reflects all three switches; off leaves them alone.
     _ads = [UISwitch new];
     _ads.onTintColor = SGAccentFill();
-    _ads.on = !seen || adFree();
+    _ads.on = adFree();
     _adsCard = [[SGLookCard alloc] initWithSymbol:@"speaker.slash" title:SGL(@"settings.onboarding.ads.title", @"No ads")
                                          subtitle:SGL(@"settings.onboarding.ads.offers", @"No ads, no Premium offers, and Premium spoofed.") accessory:_ads];
     [_adsCard addTarget:self action:@selector(toggleAds) forControlEvents:UIControlEventTouchUpInside];
@@ -518,7 +532,7 @@ static BOOL adFree(void) {
     if (@available(iOS 17.0, *)) _adsCard.accessibilityTraits = UIAccessibilityTraitToggleButton;
     else _adsCard.accessibilityTraits = UIAccessibilityTraitButton;
     UILabel *adsText = [UILabel new];
-    adsText.text = SGL(@"settings.onboarding.ads.note", @"Three switches of Premium, ads & privacy, applied at the restart; off leaves each as it is. Spoof Premium is "
+    adsText.text = SGL(@"settings.onboarding.ads.note", @"Changing this setting turns all three switches in Premium, ads & privacy on or off after restart. Spoof Premium is "
                    @"untested and can end in a forced logout; a Premium account gains nothing from it. Offline, audio quality and "
                    @"sessions stay the server's.");
     UIStackView *adsNote = noteLine(SGSymbolView(@"info.circle.fill", 15, UIImageSymbolWeightSemibold, 22), adsText);
@@ -547,7 +561,7 @@ static BOOL adFree(void) {
     tipsHeading.text = SGL(@"settings.onboarding.tips.heading", @"Easy to miss");
     tipsHeading.font = tourFont(UIFontTextStyleHeadline, 17, UIFontWeightSemibold);
     tipsHeading.adjustsFontForContentSizeCategory = YES;
-    tipsHeading.textColor = UIColor.whiteColor;
+    tipsHeading.textColor = SGPagePrimary();
     tipsHeading.numberOfLines = 0;
     UIView *tips = [self tipsView];
 
@@ -588,7 +602,7 @@ static BOOL adFree(void) {
     if (@available(iOS 26.0, *)) leave = [UIButtonConfiguration glassButtonConfiguration];
     else leave = [UIButtonConfiguration grayButtonConfiguration];
     leave.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    leave.baseForegroundColor = UIColor.whiteColor;
+    leave.baseForegroundColor = SGPagePrimary();
     leave.contentInsets = NSDirectionalEdgeInsetsMake(10, 16, 10, 16);
     leave.attributedTitle = [[NSAttributedString alloc] initWithString:seen ? SGL(@"common.close", @"Close") : SGL(@"settings.onboarding.skip", @"Skip")
                                                             attributes:@{NSFontAttributeName: tourFont(UIFontTextStyleSubheadline, 15, UIFontWeightSemibold)}];
@@ -687,7 +701,7 @@ static BOOL adFree(void) {
 // The look and the ad switches are read at launch, so a choice that differs from the running one ends the
 // tour in a restart.
 - (BOOL)needsRestart {
-    return _redesigned.selected != SGRedesignedUI() || (_ads.on && !adFree()) || _sponsor.on != SGHidden(SGKeySponsorBlock);
+    return _redesigned.selected != SGRedesignedUI() || _ads.on != adFree() || _sponsor.on != SGHidden(SGKeySponsorBlock);
 }
 
 - (void)toggleSponsor {
@@ -716,7 +730,7 @@ static BOOL adFree(void) {
 - (void)completeTour:(BOOL)restart {
     SGSetEnabled(SGKeyOnboardingSeen, YES);
     SGSetRedesignedUI(_redesigned.selected);
-    if (_ads.on) for (NSString *key in adKeys()) SGSetEnabled(key, YES);
+    if (_ads.on != adFree()) for (NSString *key in adKeys()) SGSetEnabled(key, _ads.on);
     if (_sponsor.on != SGHidden(SGKeySponsorBlock)) SGSetEnabled(SGKeySponsorBlock, _sponsor.on);
     if (restart) {
         SGRestartSpotify();

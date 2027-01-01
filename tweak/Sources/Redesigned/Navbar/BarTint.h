@@ -6,6 +6,7 @@
 #import "Redesigned/Kit/SGRAccent.h"
 #import "Redesigned/Kit/SGRAccentSwatches.h"
 #import "TabBarInk.h"
+#import "Redesigned/Theme/AppLook.h"
 #import "Redesigned/Theme/SGRTheme.h"
 #import "Redesigned/Kit/SGRTokens.h"
 #import "Redesigned/Kit/SGRModeFinish.h"
@@ -14,6 +15,7 @@
 #define SGRKeyTabTint @"spotifyglass.redesign.navbar.tintRGB"
 #define SGRKeyTabTintAccent @"spotifyglass.redesign.navbar.tintAccent"
 #define SGRKeyTabTintCustom @"spotifyglass.redesign.navbar.tintCustomRGB"
+#define SGRKeyTabTintTranslucent @"spotifyglass.redesign.navbar.tintTranslucent"
 #define SGRKeyMiniTint @"spotifyglass.redesign.nowPlayingBar.tintRGB"
 #define SGRKeyMiniTintMode @"spotifyglass.redesign.nowPlayingBar.tintMode"
 
@@ -24,7 +26,7 @@ static inline BOOL SGRUsesCustomTabSurface(void) {
 }
 
 static inline BOOL SGRUsesLegacyPlatter(void) {
-    return SGBelowiOS26() || SGRUsesCustomTabSurface();
+    return SGBelowiOS26() || SGRUsesCustomTabSurface() || SGRLookNow();
 }
 
 typedef NS_ENUM(NSInteger, SGRMiniTintMode) {
@@ -129,11 +131,13 @@ static inline void SGRCopyBarFilm(UIView *pane, UIView *copy) {
     if (film) SGRPlaceBarFilm(copy, SGCurrentVisualMode() ? nil : objc_getAssociatedObject(film, SGRBarFilmKey()), film.layer.cornerRadius, NO);
 }
 
+static const CGFloat SGRBarTintOpacity = 0.22;
+
 static inline UIColor *SGRBarFilmColor(UIColor *color) {
     SGRThemePalette *theme = SGRThemeForPage(nil);
     if (!color && !theme) return nil;
     BOOL solid = UIAccessibilityIsReduceTransparencyEnabled();
-    if (!solid && !theme) return [color colorWithAlphaComponent:0.22];
+    if (!solid && !theme) return [color colorWithAlphaComponent:SGRBarTintOpacity];
     CGFloat alpha = solid ? 1 : SGRThemeGlassOpacity;
     if (theme.style == UIUserInterfaceStyleLight) {
         if (!color) return [theme.glass colorWithAlphaComponent:alpha];
@@ -169,9 +173,7 @@ static inline UIColor *SGRBarSelectedInk(void) {
 }
 
 static inline UIColor *SGRBarTextInk(BOOL secondary) {
-    if (secondary && SGModeCinema(SGCurrentVisualMode())) return SGColorRGB(0xE0E4EA);
-    if (SGCurrentVisualMode() == SGModeTokyoStereo) return SGColorRGB(secondary ? 0xC1D1CD : 0x93FFDC);
-    if (SGCurrentVisualMode() == SGModeAeroDay) return SGColorRGB(secondary ? 0x294862 : 0x082947);
+    if (SGCurrentVisualMode()) return SGRModeBarInk(SGCurrentVisualMode(), secondary);
     if (!SGRThemeEnabled() || SGRBarStyle() == UIUserInterfaceStyleLight) return secondary ? SGRSecondary() : SGRPrimary();
     return secondary ? [UIColor colorWithWhite:0.90 alpha:1] : UIColor.whiteColor;
 }
@@ -186,7 +188,13 @@ static inline NSInteger SGRTabTintRGB(void) {
     return SGHidden(SGRKeyTabTintAccent) ? SGRAccentRGB() : SGInt(SGRKeyTabTint, SGRGlassColorNone);
 }
 
+static inline BOOL SGRTranslucentTabTheme(void) {
+    return SGRThemeEnabled() && SGHidden(SGRKeyTabTintTranslucent) && SGCurrentVisualMode() == SGModeNormal &&
+           !SGRLookNow() && !UIAccessibilityIsReduceTransparencyEnabled();
+}
+
 static inline UIColor *SGRTabTintInk(void) {
+    if (SGRTranslucentTabTheme()) return SGRBarStyle() == UIUserInterfaceStyleLight ? UIColor.blackColor : UIColor.whiteColor;
     NSInteger rgb = SGRTabTintRGB();
     if (rgb < 0 || SGRThemeEnabled() || SGBelowiOS26() || UIAccessibilityIsReduceTransparencyEnabled()) return nil;
     return SGRBlackReadsBetter(rgb) ? UIColor.blackColor : UIColor.whiteColor;
@@ -205,7 +213,10 @@ static inline void SGRTintTabPane(UIView *pane, BOOL platter) {
         return;
     }
     NSInteger rgb = SGRTabTintRGB();
-    SGRPlaceBarFilm(pane, SGRBarFilmColor(rgb < 0 ? nil : SGColorRGB(rgb)), pane.bounds.size.height / 2, platter);
+    UIColor *color = rgb < 0 ? nil : SGColorRGB(rgb);
+    UIColor *film = SGRTranslucentTabTheme() ? [(color ?: SGRThemeForPage(nil).glass) colorWithAlphaComponent:SGRBarTintOpacity]
+                                            : SGRBarFilmColor(color);
+    SGRPlaceBarFilm(pane, film, pane.bounds.size.height / 2, platter);
 }
 
 void SGRStyleTabPlatter(UIView *pane);

@@ -2,6 +2,7 @@
 
 typedef NS_ENUM(NSUInteger, SGReleaseKind) { SGAlbums = 5, SGSingles, SGCompilations, SGAppearsOn };
 static const NSUInteger SGReleaseShelfLimit = 12;
+static const NSUInteger SGReleaseAlbumLookupLimit = (SGAppearsOn - SGAlbums + 1) * SGReleaseShelfLimit;
 
 @interface SGSpotifyCredit : NSObject
 @property (nonatomic, copy) NSString *uri, *title, *artists;
@@ -26,6 +27,7 @@ static const NSUInteger SGReleaseShelfLimit = 12;
 NSMutableArray *SGSpotifyReleaseBatches(NSArray *uris, NSUInteger size);
 BOOL SGSpotifySplitReleaseBatch(NSMutableArray *pending, NSArray *batch, NSError *error);
 NSDictionary *SGSpotifyReleaseAlbums(NSData *data, NSSet *wanted, BOOL includeTracks);
+NSArray<NSString *> *SGSpotifyReleaseTrackIDs(NSArray *fields, BOOL *incomplete);
 
 // A partial primary date wins overlaps; a featured release must be provably newer.
 NSArray<SGSpotifyRelease *> *SGSpotifyLatestReleases(NSArray<SGSpotifyRelease *> *records);
@@ -42,7 +44,9 @@ static inline BOOL SGSpotifyReleaseDayValid(NSUInteger year, NSUInteger month, N
 @interface SGSpotifyReleaseLoad : NSObject
 @property (nonatomic, readonly) BOOL limited;
 @property (nonatomic, readonly) NSSet<NSString *> *albums;
+- (void)cancelTransfers;
 - (void)profile:(NSString *)artist rows:(NSArray<NSString *> *)rows includeFeatured:(BOOL)include
+         hidden:(NSSet<NSString *> *)hidden
        finished:(void (^)(NSArray<SGSpotifyRelease *> *))finished;
 - (void)discography:(NSString *)artist rows:(NSArray<NSString *> *)rows
            finished:(void (^)(NSArray<SGSpotifyRelease *> *))finished;

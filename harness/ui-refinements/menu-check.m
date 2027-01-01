@@ -12,6 +12,7 @@
 #import "Redesigned/Album/Album.h"
 #import "Redesigned/Album/AlbumSpotifyCounts.h"
 #import "Redesigned/Kit/SGRCoverRead.h"
+#import "Redesigned/Theme/SGRTheme.h"
 #import "../harness-fail.h"
 #import "../sheet-footer.h"
 #import "../album/track-only.h"
@@ -63,12 +64,16 @@ NSUInteger SGRAlbumPlayCount(NSString *album, NSString *title) {
 // The Kit's, for AlbumRows.x: the mock marks a page and a track's content by identifier.
 static NSString *const kPageID = @"harness.albumPage", *const kTrackID = @"harness.trackContent";
 const CGFloat SGRSideMargin = 16;
+UIColor *SGRPrimary(void) { return UIColor.whiteColor; }
 UIColor *SGRSecondary(void) { return [UIColor colorWithWhite:1 alpha:0.65]; }
+SGRThemePalette *SGRThemeForPage(NSString *page) { return nil; }
 UIColor *SGRHairline(void) { return [UIColor colorWithWhite:1 alpha:0.15]; }
 BOOL SGRIsTrackContent(UIView *content) { return [content.accessibilityIdentifier isEqualToString:kTrackID]; }
 void SGRClearCellPaint(UIView *cell) { HARNESS_FAIL(@"unexpected footer in track menu"); }
 void SGRHoldContent(UICollectionViewCell *cell, CGRect frame) { cell.contentView.frame = frame; }
 void SGRReleaseContent(UICollectionViewCell *cell, UIViewAutoresizing resizing) { cell.contentView.frame = cell.bounds; }
+void SGRAlbumFitOpeningRows(UICollectionView *list) {}
+void SGRAlbumCancelOpeningRows(UICollectionView *list) {}
 UIView *SGRAlbumPageOf(UIView *view) {
     for (UIView *v = view; v; v = v.superview) if ([v.accessibilityIdentifier isEqualToString:kPageID]) return v;
     return nil;
@@ -97,6 +102,7 @@ UIFont *SGMonospacedDigitsFont(UIFont *font) { return [UIFont monospacedDigitSys
 UIColor *SGRAlbumFieldColor(UIView *view) { return nil; }
 UIColor *SGRAlbumResolvedColor(UIView *view) { return nil; }
 void SGRFieldStyleTrack(UIView *cell, UILabel *title, UIView *indicator, UIView *bars, UIView *row, UIColor *color) {}
+void SGRFieldStyleNeutralTrack(UIView *cell, UILabel *title, UIView *indicator, UIView *row, BOOL playing) {}
 void SGRFieldForgetTrack(UIView *cell) {}
 NSNotificationName const SGRFieldColorDidChangeNotification = @"SGRFieldColorDidChange";
 BOOL SGRIncreaseContrast(void) { return NO; }
@@ -210,19 +216,22 @@ static void waitFor(BOOL (^ready)(void)) {
 }
 static NSString *spotifyLine(void) {
     if (SGRAlbumPlayCountsWhere() != SGRAlbumPlayCountsInRow) return @"Spotify plays: 12,345";
-    if (SGInt(@"spotifyglass.language", 0) == 3) return @"Reproducciones de Spotify: 5,729,067,795";
-    return SGInt(@"spotifyglass.language", 0) == 2 ? @"Spotify 재생 횟수: 5,729,067,795" : @"Spotify plays: 5,729,067,795";
+    if (SGInt(@"spotifyglass.language", 0) == 3) return @"Reproducciones de Spotify:\n5,729,067,795";
+    return SGInt(@"spotifyglass.language", 0) == 2 ? @"Spotify 재생 횟수:\n5,729,067,795" : @"Spotify plays:\n5,729,067,795";
 }
 static BOOL showsSpotifyCount(UIView *view) {
     if ([view isKindOfClass:UILabel.class] && [((UILabel *)view).text isEqual:spotifyLine()]) return YES;
     for (UIView *child in view.subviews) if (showsSpotifyCount(child)) return YES;
     return NO;
 }
+static NSData *countEntry(NSString *uri, uint64_t count) {
+    NSData *any = SGPBSerialize(@[SGPBString(1, @"fixture.PlayCount"), SGPBBytes(2, SGPBSerialize(@[SGPBVarint(3, count)]))]);
+    return SGPBSerialize(@[SGPBString(2, uri), SGPBBytes(1, SGPBSerialize(@[SGPBVarint(1, 200)])), SGPBBytes(3, any)]);
+}
 static void deliverSpotifyCount(void) {
     uint64_t count = SGRAlbumPlayCountsWhere() == SGRAlbumPlayCountsInRow ? 5729067795 : 12345;
-    NSData *any = SGPBSerialize(@[SGPBString(1, @"fixture.PlayCount"), SGPBBytes(2, SGPBSerialize(@[SGPBVarint(3, count)]))]);
-    NSData *entry = SGPBSerialize(@[SGPBString(2, sg_trackURI), SGPBBytes(1, SGPBSerialize(@[SGPBVarint(1, 200)])), SGPBBytes(3, any)]);
-    NSData *reply = SGPBSerialize(@[SGPBBytes(2, SGPBSerialize(@[SGPBVarint(2, 185), SGPBBytes(3, entry)]))]);
+    NSData *reply = SGPBSerialize(@[SGPBBytes(2, SGPBSerialize(@[SGPBVarint(2, 185), SGPBBytes(3, countEntry(sg_trackURI, count)),
+        SGPBBytes(3, countEntry(@"spotify:track:0000000000000000000003", 0))]))]);
     SGSpotifyMetadataReply done = sg_pendingMetadataReply;
     sg_pendingMetadataReply = nil;
     done(reply, 200, nil);
@@ -264,7 +273,20 @@ static void runSpotifyChecks(UIWindow *window, UIViewController *host, UIView *p
     window.rootViewController = host;
     more.accessibilityIdentifier = @"Components.UI.ContextMenuButton-0000000000000000000002";
     layoutCell();
-    if (inRow) expect(!showsSpotifyCount(cell), @"missing track count is not reused or fabricated as zero");
+    if (inRow) {
+        UIView *row = more.superview;
+        UILabel *(^mountedCount)(void) = ^UILabel *{
+            for (UILabel *label in row.subviews)
+                if ([label isKindOfClass:UILabel.class] && [label.text containsString:@"\n"]) return label;
+            return nil;
+        };
+        expect(!mountedCount(), @"missing track count is not reused or fabricated as zero");
+        more.accessibilityIdentifier = @"Components.UI.ContextMenuButton-0000000000000000000003";
+        layoutCell();
+        UILabel *zero = mountedCount();
+        expect([zero.text isEqual:[spotifyLine() stringByReplacingOccurrencesOfString:@"5,729,067,795" withString:@"0"]] &&
+               zero.numberOfLines == 2 && CGRectContainsRect(row.bounds, zero.frame), @"explicit zero renders under the Spotify caption");
+    }
     else {
         [more sendActionsForControlEvents:UIControlEventTouchUpInside];
         expect(lineOfNewSheet(window) == nil, @"missing URI count stays absent from its menu");
@@ -295,6 +317,7 @@ static void runActionChecks(UIWindow *window) {
     page.accessibilityIdentifier = kPageID;
     [host.view addSubview:page];
     _TtC12Element_List18CollectionViewCell *cell = [[_TtC12Element_List18CollectionViewCell alloc] initWithFrame:CGRectMake(0, 0, 400, 56)];
+    cell.traitOverrides.displayScale = 2;
     [page addSubview:cell];
     UIView *content = [[UIView alloc] initWithFrame:cell.contentView.bounds];
     content.accessibilityIdentifier = kTrackID;

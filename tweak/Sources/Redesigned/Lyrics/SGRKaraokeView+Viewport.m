@@ -322,8 +322,14 @@ static void shortenCascade(CALayer *layer, CFTimeInterval time, NSTimeInterval b
     if (!_tops.count) return;
     NSUInteger focus = (NSUInteger)MAX(_focus, 0);
     _focusTop = [self effectiveTopOfLine:focus];
-    if (!_plain && _openBreak < 0 && focus < _tops.count)
-        _focusTop += _style.lyricBaselines[focus].doubleValue - _font.ascender;
+    if (!_plain && _openBreak < 0 && focus < _tops.count) {
+        CGFloat offset = _style.lyricBaselines[focus].doubleValue - _font.ascender;
+        if (self.landscapePlayerColumn && !_style.study) {
+            CGFloat anchor = [self restingAnchor];
+            offset = anchor - [self landscapeTopForLine:focus preferred:anchor - offset];
+        }
+        _focusTop += offset;
+    }
 }
 
 - (void)expandStudyLine {
@@ -348,7 +354,7 @@ static void shortenCascade(CALayer *layer, CFTimeInterval time, NSTimeInterval b
         if (_study && (!_sungCount || _study.index != _focus)) [self removeStudy];
         if (!_browsing) [self updateFocusTop];
         [self placeStudy];
-        budget = 0;
+        if (_study) budget = 0;
         if (_browsing) {
             for (NSNumber *key in _shown) [self placeLine:_shown[key] at:key.integerValue budget:0];
         }
@@ -360,7 +366,7 @@ static void shortenCascade(CALayer *layer, CFTimeInterval time, NSTimeInterval b
         return;
     }
     if (!_style.study) [self updateFocusTop];
-    if (budget && SGRReduceMotion()) budget = 0;
+    if (budget && reduceLyricsScrollMotion()) budget = 0;
     BOOL returning = budget && [_scroll.layer animationForKey:kReturnMotion];
     [self showLinesInSight];
     void (^place)(void) = ^{
@@ -485,7 +491,7 @@ static NSString *breakName(NSInteger line, NSArray<SGKaraokeLine *> *lines) {
     }
     BOOL tap = glide && !_sample;
     if (tap || focus != _focus || openBreak != _openBreak) _tapGlide = tap;
-    else if (!_tapGlide && _clockRate > _cascadeRate && !_browsing && !SGRReduceMotion()) {
+    else if (!_tapGlide && _clockRate > _cascadeRate && !_browsing && !reduceLyricsScrollMotion()) {
         NSTimeInterval budget = [self placementBudgetAt:now];
         if (budget < kPlacementSeconds + kCascadeMaxSeconds * _style.look.lineTrail) {
             CFTimeInterval time = [_scroll.layer convertTime:CACurrentMediaTime() fromLayer:nil];

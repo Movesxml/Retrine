@@ -935,10 +935,11 @@ static void layoutFolder(UIView *page) {
 }
 
 %hook _TtC28YourLibrary_YourLibraryXImpl15YourLibraryView
-- (void)didMoveToWindow {
+// Leave didMoveToWindow inherited: Logos would capture UIView's implementation before App Background hooks it.
+- (void)willMoveToWindow:(UIWindow *)window {
     %orig;
-    UIView *page = (UIView *)self;
-    if (!page.window) SGRLibraryResetSavedFilterRestore(page);
+    if (!window) SGRLibraryResetSavedFilterRestore((UIView *)self);
+    SGRLibrarySinglesPage((UIView *)self, window != nil);
 }
 - (void)layoutSubviews {
     %orig;
@@ -946,6 +947,14 @@ static void layoutFolder(UIView *page) {
     UIView *page = (UIView *)self;
     if ([NSUserDefaults.standardUserDefaults boolForKey:SGRKeyPageAmbient])
         SGRLayoutPageAmbient(page, page, SGRLibraryListIn(page));
+}
+%end
+
+%hook _TtC28YourLibrary_YourLibraryXImpl25YourLibraryViewController
+// The page can ask for its list again here, before it is in a window.
+- (void)viewWillAppear:(BOOL)animated {
+    SGRLibrarySinglesPage(((UIViewController *)self).viewIfLoaded, YES);
+    %orig;
 }
 %end
 

@@ -90,6 +90,7 @@ SGModRow *SGSearchIdentified(SGModRow *row, NSString *identifier) { row.searchId
 void SGRestartWillChange(NSString *setting, id (^value)(void)) {}
 SGModRow *SGNeedsRestart(SGModRow *row) { row.needsRestart = YES; return row; }
 SGModRow *SGAppliesAtOnce(SGModRow *row) { row.appliesAtOnce = YES; return row; }
+SGModRow *SGMotionRow(SGModRow *row) { return SGAppliesAtOnce(row); }
 SGModRow *SGNativeVideoSwitchRow(void) { return [SGModRow new]; }
 SGModRow *SGFlagRow(NSString *title, NSString *key) { return SGOptionRow(title, nil, key); }
 SGModRow *SGShownRow(NSString *title, NSString *subtitle, NSString *key) {
@@ -113,10 +114,14 @@ UIColor *SGGrey(void) { return UIColor.grayColor; }
 UIColor *SGGreen(void) { return UIColor.greenColor; }
 UIColor *SGAccentMark(void) { return UIColor.greenColor; }
 UIColor *SGCardBackground(void) { return UIColor.blackColor; }
+UIColor *SGPageBackground(void) { return UIColor.blackColor; }
 UITableViewCell *SGDequeueCell(UITableView *table, NSString *identifier) { return [UITableViewCell new]; }
 void SGFillCell(UITableViewCell *cell, NSString *title, NSString *subtitle, UIColor *color, NSString *symbolName) {}
 UIImageView *SGSymbolView(NSString *name, CGFloat size, UIImageSymbolWeight weight, CGFloat box) { return nil; }
 void SGInsetForBars(UITableView *table) {}
+const CGFloat SGSectionGap = 12;
+CGFloat SGSectionHeaderHeight(void) { return 38; }
+UIView *SGSectionHeader(UITableView *table, NSString *title) { return [UIView new]; }
 void SGShowPage(UIViewController *owner, UIViewController *page) {}
 void SGLog(NSString *format, ...) {}
 NSString *SGErrorCode(NSError *error) { return error.localizedDescription ?: @""; }

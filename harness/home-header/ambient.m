@@ -41,7 +41,7 @@ BOOL SGMusicSpectrumReading(uint64_t index, float levels[3]) {
 #define NSRunLoop FixtureRunLoop
 #define CACurrentMediaTime() fixtureTime
 #define UIAccessibilityIsReduceMotionEnabled() reduce
-#define SGRMotionHeldForPowerOrHeat() SGRMotionHeldFor(low, thermal)
+#define SGRMotionHeldForPowerOrHeat() SGMotionHeldFor(low, thermal)
 #import "Redesigned/Home/SGRPageAmbient.m"
 #undef NSRunLoop
 #undef CACurrentMediaTime
@@ -192,13 +192,30 @@ void CheckPageAmbient(UIView *root, void (*waitFor)(NSString *, BOOL (^)(void)))
     SGRFixturePlayingTrack(@"c");
     waitFor(@"resumed track", ^BOOL{ return ticker.valid && !field.hidden; });
     [SGPlayerState() setValue:@YES forKey:@"isPaused"];
+    [SGPlayerState() setValue:@NO forKey:@"isPlaying"];
+    post(SGRNowPlayingArtworkDidChangeNotification); held();
+    [page removeFromSuperview];
     picture = cover(UIColor.blueColor);
     post(SGRNowPlayingArtworkDidChangeNotification); held();
-    HARNESS_CHECK(field.hidden && blueAtEdge(page) == 0);
-    SGRFixturePlayingTrack(@"c");
+    awaitPalettes(); held();
+    [root addSubview:page]; held();
+    HARNESS_CHECK(blueAtEdge(page) > 10);
+    visible = YES; post(SGRPlayerVisibilityDidChangeNotification);
+    [page removeFromSuperview];
+    picture = cover(UIColor.redColor);
+    post(SGRNowPlayingArtworkDidChangeNotification);
+    SGRFixturePlayingTrack(@"c"); held();
+    awaitPalettes(); held();
+    [root addSubview:page]; held();
+    HARNESS_CHECK(blueAtEdge(page) < -10);
+    visible = NO; post(SGRPlayerVisibilityDidChangeNotification); active();
+    HARNESS_CHECK(blueAtEdge(page) < -10);
+    picture = cover(UIColor.blueColor);
+    post(SGRNowPlayingArtworkDidChangeNotification);
     [SGPlayerState() setValue:@YES forKey:@"isPaused"];
     awaitPalettes(); held();
-    HARNESS_CHECK(field.hidden);
+    HARNESS_CHECK(blueAtEdge(page) > 10);
+    picture = cover(UIColor.blueColor);
     SGRFixturePlayingTrack(@"c");
     post(UIApplicationWillResignActiveNotification);
     awaitPalettes(); held();

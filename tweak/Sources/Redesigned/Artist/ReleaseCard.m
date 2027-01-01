@@ -6,14 +6,14 @@
 #import "Redesigned/Kit/SGRTokens.h"
 
 @implementation SGRReleaseCard {
-    UIImageView *_art;
+    SGRReleaseCover *_art;
     UILabel *_title, *_detail;
     NSString *_releaseDay, *_caption;
-    NSURLSessionDataTask *_task;
 }
+- (UIImageView *)art { return _art; }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    _art = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, SGRReleaseCoverSide, SGRReleaseCoverSide)];
+    _art = [[SGRReleaseCover alloc] initWithFrame:CGRectMake(0, 0, SGRReleaseCoverSide, SGRReleaseCoverSide)];
     _art.layer.cornerCurve = kCACornerCurveContinuous;
     _art.layer.cornerRadius = SGRRadiusArtwork;
     _art.clipsToBounds = YES;
@@ -29,7 +29,6 @@
     self.accessibilityTraits = UIAccessibilityTraitButton;
     return self;
 }
-- (void)dealloc { [_task cancel]; }
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (!_listRow) {
@@ -43,8 +42,8 @@
     _art.frame = CGRectMake(rtl ? width - SGRSideMargin - side : SGRSideMargin, SGRGrid, side, side);
     _art.layer.cornerRadius = SGRRadiusThumb;
     CGFloat indent = side + 1.5 * SGRGrid;
-    CGFloat x = SGRSideMargin + (rtl ? 0 : indent);
-    CGFloat textWidth = MAX(0, width - 2 * SGRSideMargin - indent);
+    CGFloat x = SGRSideMargin + (rtl ? _trailingInset : indent);
+    CGFloat textWidth = MAX(0, width - 2 * SGRSideMargin - indent - _trailingInset);
     CGFloat detailHeight = ceil([_detail sizeThatFits:CGSizeMake(textWidth, CGFLOAT_MAX)].height);
     CGFloat y = (self.bounds.size.height - _title.bounds.size.height - detailHeight) / 2;
     _title.frame = CGRectMake(x, y, textWidth, _title.bounds.size.height);
@@ -52,9 +51,7 @@
 }
 - (void)prepareForReuse {
     [super prepareForReuse];
-    [_task cancel];
-    _task = nil;
-    _art.image = nil;
+    [_art load:nil];
     _releaseDay = _caption = nil;
 }
 - (void)refreshCaption {
@@ -85,17 +82,26 @@
     [self refreshCaption];
     _title.textColor = SGRPrimary();
     _detail.textColor = SGRSecondary();
+    [_art load:item.image];
+}
+@end
+
+@implementation SGRReleaseCover {
+    NSURLSessionDataTask *_task;
+}
+- (void)dealloc { [_task cancel]; }
+- (void)load:(NSURL *)url {
     [_task cancel];
-    _art.image = nil;
-    if (!item.image) { _task = nil; return; }
-    __weak SGRReleaseCard *weakSelf = self;
+    self.image = nil;
+    if (!url) { _task = nil; return; }
+    __weak SGRReleaseCover *weakSelf = self;
     __block __weak NSURLSessionDataTask *request;
-    _task = [NSURLSession.sharedSession dataTaskWithURL:item.image completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    _task = [NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         if (error || !data.length || ![response isKindOfClass:NSHTTPURLResponse.class] || ((NSHTTPURLResponse *)response).statusCode != 200) return;
         UIImage *image = [[UIImage imageWithData:data] imageByPreparingForDisplay];
         dispatch_async(dispatch_get_main_queue(), ^{
-            SGRReleaseCard *cell = weakSelf;
-            if (cell && cell->_task && cell->_task == request) cell->_art.image = image;
+            SGRReleaseCover *cover = weakSelf;
+            if (cover && cover->_task && cover->_task == request) cover.image = image;
         });
     }];
     request = _task;

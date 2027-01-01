@@ -20,6 +20,7 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Library.h"
 #import "Redesigned/Theme/SGRTheme.h"
+#import "Shared/Account/SGAccountScope.h"
 
 static NSString *const kSortID = @"YourLibraryContent.sort";
 static NSString *const kViewID = @"YourLibraryContent.gridToggle";
@@ -32,15 +33,25 @@ static NSString *const kClearChipMarker = @"ClearChip";
 static char kChipsKey, kSortSeenKey, kViewSeenKey, kFailedKey, kFilterRestoredKey, kLayoutSyncedKey;
 // On the chips' collection: whether a filter of theirs could be cleared at the page's last look. On the list: the
 // identifier of the sort row's control to fire once the list is back at its top.
-static char kClearableKey, kPendingKey;
+static char kClearableKey, kPendingKey, kRestoringKey, kSyncQueuedKey;
 // On the header: the menu button.
 static char kButtonKey;
+// On the chips' collection: our Singles chip and the offsets between which the same chips are on screen. On the cell of Spotify's Albums chip: that
+// it reads Singles.
+static char kSinglesKey, kSinglesSeenKey, kSinglesTitleKey;
 
 BOOL SGRLibraryCompact(void) {
     static BOOL compact;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ compact = SGFlag(SGRKeyLibraryHideChips, NO); });
     return compact;
+}
+
+BOOL SGRLibrarySinglesOn(void) {
+    static BOOL on;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ on = SGFlag(SGRKeyLibrarySingles, NO); });
+    return on;
 }
 
 BOOL SGRLibraryKeepFilter(void) {
@@ -62,11 +73,6 @@ static UICollectionView *chipsIn(UIView *filters) {
     return [found isKindOfClass:UICollectionView.class] ? (UICollectionView *)found : nil;
 }
 
-static BOOL shown(UIView *view, UIView *root) {
-    for (UIView *up = view; up && up != root; up = up.superview) if (up.hidden || up.alpha < 0.01) return NO;
-    return YES;
-}
-
 // One of the sort row's controls while it is on the page, looked for afresh each time and never under a hidden view:
 // a cell the list has put away for reuse stays in it, hidden, its control no longer the row's.
 static UIView *liveIn(UIView *root, BOOL (^match)(UIView *)) {
@@ -85,13 +91,6 @@ static UIView *liveControl(UIView *root, NSString *identifier) {
     });
 }
 
-static UICollectionViewCell *clearChipIn(UICollectionView *chips) {
-    for (UICollectionViewCell *cell in chips.visibleCells) {
-        if ([NSStringFromClass(cell.class) containsString:kClearChipMarker] && shown(cell, chips)) return cell;
-    }
-    return nil;
-}
-
 // A chip drawn as chosen: its cell selected, or a control or element inside it that says so.
 static BOOL selectedChip(UICollectionViewCell *cell) {
     __block BOOL chosen = cell.selected;
@@ -100,6 +99,14 @@ static BOOL selectedChip(UICollectionViewCell *cell) {
         chosen = (view.accessibilityTraits & UIAccessibilityTraitSelected) || ([view isKindOfClass:UIControl.class] && ((UIControl *)view).selected);
     });
     return chosen;
+}
+
+static BOOL shown(UIView *view, UIView *root) {
+    for (UIView *up = view; up; up = up.superview) {
+        if (up == root) return YES;
+        if (up.hidden || up.alpha < 0.01) return NO;
+    }
+    return NO;
 }
 
 static void themeControl(UIView *control, BOOL chip, BOOL selected) {
@@ -158,6 +165,83 @@ static void liveControls(UIView *root, UIView *__strong *sort, UIView *__strong 
     });
 }
 
+@interface SGRLibrarySortControls : NSObject
+@property (nonatomic, weak) UIView *sort, *toggle;
+@property (nonatomic, copy) NSIndexPath *path;
+@property (nonatomic, strong) NSMapTable<UIView *, NSHashTable<CALayer *> *> *misses;
+@end
+@implementation SGRLibrarySortControls
+@end
+
+static void discoverSortControls(SGRLibrarySortControls *cache, UIView *root, UIView *list,
+                                 UIView *__strong *sort, UIView *__strong *toggle) {
+    if (!cache.misses) cache.misses = NSMapTable.weakToStrongObjectsMapTable;
+    for (UIView *row in root == list ? list.subviews : @[root]) {
+        if (row.hidden || row.alpha < 0.01) {
+            [cache.misses removeObjectForKey:row];
+            continue;
+        }
+        // A cell can populate its content after the list has already laid out an empty row.
+        UIView *content = [row isKindOfClass:UICollectionViewCell.class] ? ((UICollectionViewCell *)row).contentView : row;
+        NSArray<CALayer *> *children = content.layer.sublayers;
+        NSHashTable<CALayer *> *previous = [cache.misses objectForKey:row];
+        if (previous && ![row.accessibilityIdentifier isEqual:kSortID] && ![row.accessibilityIdentifier isEqual:kViewID]) {
+            NSUInteger visible = 0;
+            BOOL changed = NO;
+            for (CALayer *layer in children) {
+                if (layer.hidden || layer.opacity < 0.01) continue;
+                if (![previous containsObject:layer]) { changed = YES; break; }
+                visible++;
+            }
+            if (!changed && visible == previous.count) continue;
+        }
+        liveControls(row, sort, toggle);
+        if ((*sort && [*sort isDescendantOfView:row]) || (*toggle && [*toggle isDescendantOfView:row])) {
+            [cache.misses removeObjectForKey:row];
+            if (*sort && *toggle) break;
+        } else {
+            NSHashTable<CALayer *> *snapshot = NSHashTable.weakObjectsHashTable;
+            for (CALayer *layer in children)
+                if (!layer.hidden && layer.opacity >= 0.01) [snapshot addObject:layer];
+            [cache.misses setObject:snapshot forKey:row];
+        }
+    }
+}
+
+static void themeSortRow(UIView *list) {
+    static char cacheKey;
+    SGRLibrarySortControls *cache = objc_getAssociatedObject(list, &cacheKey);
+    UIView *sort = cache.sort, *toggle = cache.toggle;
+    if (![sort.accessibilityIdentifier isEqual:kSortID] || !shown(sort, list) ||
+        ![toggle.accessibilityIdentifier isEqual:kViewID] || !shown(toggle, list)) {
+        UICollectionView *collection = [list isKindOfClass:UICollectionView.class] ? (id)list : nil;
+        UIView *root = list;
+        if (collection.dataSource && collection.contentOffset.y > -collection.adjustedContentInset.top) {
+            NSIndexPath *path = cache.path ?: [NSIndexPath indexPathForItem:0 inSection:0];
+            if (![collection.indexPathsForVisibleItems containsObject:path]) return;
+            if (cache.path) root = [collection cellForItemAtIndexPath:path];
+        }
+        if (!root) return;
+        if (!cache) {
+            cache = [SGRLibrarySortControls new];
+            objc_setAssociatedObject(list, &cacheKey, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        sort = toggle = nil;
+        discoverSortControls(cache, root, list, &sort, &toggle);
+        if (!sort && !toggle) return;
+        cache.sort = sort;
+        cache.toggle = toggle;
+        cache.path = nil;
+        for (UIView *up = sort ?: toggle; up && up != list; up = up.superview) {
+            if (![up isKindOfClass:UICollectionViewCell.class]) continue;
+            cache.path = [collection indexPathForCell:(id)up];
+            break;
+        }
+    }
+    themeControl(sort, NO, NO);
+    themeControl(toggle, NO, NO);
+}
+
 void SGRLibraryThemeList(UIView *list) {
     if (!SGRThemeStyle || !list.window) return;
     UIColor *canvas = SGRThemeForPage(@"library").canvas;
@@ -167,10 +251,7 @@ void SGRLibraryThemeList(UIView *list) {
         for (UIView *v = list.superview; v != page.superview; v = v.superview)
             SGRThemeStyle(v, nil, canvas);
     }
-    UIView *sort = nil, *toggle = nil;
-    liveControls(list, &sort, &toggle);
-    themeControl(sort, NO, NO);
-    themeControl(toggle, NO, NO);
+    themeSortRow(list);
 }
 
 static BOOL filterOn(UICollectionView *chips) {
@@ -183,11 +264,20 @@ static BOOL filterOn(UICollectionView *chips) {
 
 static NSString *shownText(UIView *root);
 static NSString *readOut(UIView *chip);
+static void laySingles(UICollectionView *chips);
+
+static UICollectionViewCell *clearChipIn(UICollectionView *chips) {
+    for (UICollectionViewCell *cell in chips.visibleCells) {
+        if ([NSStringFromClass(cell.class) containsString:kClearChipMarker] && shown(cell, chips)) return cell;
+    }
+    return nil;
+}
 
 static NSString *activeFilterTitle(UICollectionView *chips) {
     for (UICollectionViewCell *cell in chips.visibleCells) {
         if ([NSStringFromClass(cell.class) containsString:kClearChipMarker]) continue;
-        if (!selectedChip(cell)) continue;
+        // Singles is no chip of Spotify's to choose again: Downloaded, chosen beside it, is what is remembered.
+        if (!selectedChip(cell) || objc_getAssociatedObject(cell, &kSinglesTitleKey)) continue;
         NSString *title = SGRLibraryNormalizedFilterTitle(shownText(cell));
         if (!title.length) title = SGRLibraryNormalizedFilterTitle(readOut(cell));
         if (title.length) return title;
@@ -220,8 +310,11 @@ void SGRLibraryRestoreSavedFilter(UIView *page, UIView *filters) {
         return;
     }
     NSString *saved = SGRLibraryNormalizedFilterTitle([NSUserDefaults.standardUserDefaults stringForKey:SGRKeyLibrarySavedFilter]);
-    objc_setAssociatedObject(page, &kFilterRestoredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!saved.length) return;
+    if (!saved.length) {
+        objc_setAssociatedObject(page, &kFilterRestoredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (objc_getAssociatedObject(page, &kRestoringKey)) return;
     for (UICollectionViewCell *cell in chips.visibleCells) {
         if ([NSStringFromClass(cell.class) containsString:kClearChipMarker]) continue;
         NSString *candidate = shownText(cell) ?: readOut(cell);
@@ -229,12 +322,28 @@ void SGRLibraryRestoreSavedFilter(UIView *page, UIView *filters) {
         NSIndexPath *path = [chips indexPathForCell:cell];
         id<UICollectionViewDelegate> delegate = chips.delegate;
         if (!path || ![delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]) return;
+        NSObject *request = [NSObject new];
+        objc_setAssociatedObject(page, &kRestoringKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UIView *weakPage = page;
         __weak UICollectionView *weakChips = chips;
+        __weak id<UICollectionViewDelegate> weakDelegate = delegate;
         dispatch_async(dispatch_get_main_queue(), ^{
+            UIView *owner = weakPage;
+            if (objc_getAssociatedObject(owner, &kRestoringKey) != request) return;
+            objc_setAssociatedObject(owner, &kRestoringKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             UICollectionView *live = weakChips;
             id<UICollectionViewDelegate> liveDelegate = live.delegate;
-            if (!live || ![liveDelegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]) return;
+            if (!owner.window || !live || live != chipsIn(filtersOf(owner)) || !liveDelegate || liveDelegate != weakDelegate ||
+                !SGRLibraryKeepFilter() || objc_getAssociatedObject(owner, &kFilterRestoredKey) || filterOn(live) ||
+                !SGRLibraryFilterMatches(saved, [NSUserDefaults.standardUserDefaults stringForKey:SGRKeyLibrarySavedFilter])) return;
             if (path.section >= live.numberOfSections || path.item >= [live numberOfItemsInSection:path.section]) return;
+            UICollectionViewCell *current = [live cellForItemAtIndexPath:path];
+            if (!current || ![live.indexPathsForVisibleItems containsObject:path] ||
+                !SGRLibraryFilterMatches(saved, shownText(current) ?: readOut(current))) {
+                SGRLibraryRestoreSavedFilter(owner, filtersOf(owner));
+                return;
+            }
+            objc_setAssociatedObject(owner, &kFilterRestoredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [liveDelegate collectionView:live didSelectItemAtIndexPath:path];
         });
         return;
@@ -242,6 +351,7 @@ void SGRLibraryRestoreSavedFilter(UIView *page, UIView *filters) {
 }
 
 void SGRLibraryResetSavedFilterRestore(UIView *page) {
+    if (page) objc_setAssociatedObject(page, &kRestoringKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (page) objc_setAssociatedObject(page, &kFilterRestoredKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -253,6 +363,7 @@ void SGRLibraryWatchFilterChanges(UIView *filters) {
     __weak UIView *weakFilters = filters;
     if (!SGRObserveLayout(chips, ^(UIView *view) {
         UICollectionView *collection = (id)view;
+        laySingles(collection);
         if (SGRThemeStyle) themeChips(collection);
         UIView *band = weakFilters;
         UIView *page = SGRLibraryPageAbove(band);
@@ -274,6 +385,7 @@ void SGRLibraryWatchFilterChanges(UIView *filters) {
             list.contentOffset = CGPointMake(list.contentOffset.x, -list.adjustedContentInset.top);
     })) return;
     objc_setAssociatedObject(chips, &selectionKey, @(filterOn(chips)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    laySingles(chips);
 }
 
 // No filter on, or one the clear chip clears.
@@ -290,18 +402,15 @@ static NSString *readOut(UIView *chip) {
     return name;
 }
 
-// The first text a label shows under `root`, a hidden one not counting.
+// The first label showing a text under `root`, a hidden one not counting.
+static UILabel *shownLabel(UIView *root) {
+    return (UILabel *)liveIn(root, ^BOOL(UIView *view) {
+        return [view isKindOfClass:UILabel.class] && SGRLibraryNormalizedFilterTitle(((UILabel *)view).text);
+    });
+}
+
 static NSString *shownText(UIView *root) {
-    if (root.hidden || root.alpha < 0.01) return nil;
-    if ([root isKindOfClass:UILabel.class]) {
-        NSString *text = [((UILabel *)root).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (text.length) return text;
-    }
-    for (UIView *sub in root.subviews) {
-        NSString *text = shownText(sub);
-        if (text) return text;
-    }
-    return nil;
+    return SGRLibraryNormalizedFilterTitle(shownLabel(root).text);
 }
 
 // What the sort row says its order is: the text it shows, else what it reads out.
@@ -355,17 +464,33 @@ static BOOL atTop(UIScrollView *list) {
     return list.contentOffset.y <= -list.adjustedContentInset.top + 0.5;
 }
 
+static void activateRow(UIView *page, UIView *control, NSString *identifier) {
+    if (![identifier isEqual:kViewID] || !SGRLibraryLayoutValid([NSUserDefaults.standardUserDefaults objectForKey:SGRKeyLibraryLayout])) {
+        SGRActivate(control);
+        return;
+    }
+    BOOL grid = SGRLibraryLayoutIsGrid(SGRLibraryLayoutStored());
+    SGRLibraryView target = grid ? SGRLibraryViewGrid : SGRLibraryViewList;
+    UIView *sort = liveControl(page, kSortID);
+    if (currentView(page, sort) != target) {
+        if (!SGRActivate(control)) return;
+        if (currentView(page, sort) != target) return;
+    }
+    objc_setAssociatedObject(page, &kLayoutSyncedKey, @(grid), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 // Fires the sort row's control `identifier`: in place while the row is on screen. The list reuses the row away once
 // it scrolls out of sight, so a row not on screen is brought back the way the user would bring it back: the list
 // scrolls to its top, in sight, and stays there, and the control fires once it is (SGRLibraryCollectionLaidOut), so
 // Spotify's sheet or its new view opens over the row it came from.
 static void fireRow(UIView *page, NSString *identifier) {
+    UIScrollView *list = SGRLibraryListIn(page);
+    if (list) objc_setAssociatedObject(list, &kPendingKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     UIView *control = liveControl(page, identifier);
     if (control) {
-        SGRActivate(control);
+        activateRow(page, control, identifier);
         return;
     }
-    UIScrollView *list = SGRLibraryListIn(page);
     if (!list || atTop(list)) {
         giveUp(page, identifier);
         return;
@@ -385,16 +510,19 @@ static void firePending(UICollectionView *list) {
         return;
     }
     if (!atTop(list)) return;
-    objc_setAssociatedObject(list, &kPendingKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     UIView *page = SGRLibraryPageAbove(list);
-    UIView *control = page ? liveControl(page, identifier) : nil;
-    if (!control) {
-        if (page) giveUp(page, identifier);
-        return;
-    }
+    objc_setAssociatedObject(list, &kPendingKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (!page) return;
     // Out of the list's pass: what the control does (a sheet, the list reloaded in its other view) is not done in
     // the middle of laying the list out.
-    dispatch_async(dispatch_get_main_queue(), ^{ SGRActivate(control); });
+    __weak UICollectionView *weakList = list;
+    __weak UIView *weakPage = page;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UICollectionView *live = weakList;
+        UIView *owner = weakPage;
+        if (!owner.window || !live || live.isTracking || !atTop(live) || SGRLibraryPageAbove(live) != owner) return;
+        fireRow(owner, identifier);
+    });
 }
 
 void SGRLibraryCollectionLaidOut(UICollectionView *view) {
@@ -450,19 +578,342 @@ void SGRLibrarySyncLayoutToggleIfNeeded(UIView *page) {
     BOOL wantGrid = SGRLibraryLayoutIsGrid(SGRLibraryLayoutFromObject(storedObj));
     NSNumber *synced = objc_getAssociatedObject(page, &kLayoutSyncedKey);
     if (synced && synced.boolValue == wantGrid) return;
+    UIScrollView *list = SGRLibraryListIn(page);
+    if (list.tracking || list.decelerating || objc_getAssociatedObject(list, &kPendingKey) ||
+        objc_getAssociatedObject(page, &kSyncQueuedKey)) return;
     UIView *sort = nil, *toggle = nil;
     liveControls(page, &sort, &toggle);
     if (!toggle) return;
     SGRLibraryView view = currentView(page, sort);
     if (view == SGRLibraryViewUnknown) return;
-    objc_setAssociatedObject(page, &kLayoutSyncedKey, @(wantGrid), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     BOOL isGrid = view == SGRLibraryViewGrid;
-    if (wantGrid == isGrid) return;
+    if (wantGrid == isGrid) {
+        objc_setAssociatedObject(page, &kLayoutSyncedKey, @(wantGrid), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    objc_setAssociatedObject(page, &kLayoutSyncedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(page, &kSyncQueuedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakPage = page;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView *owner = weakPage;
-        if (owner) fireRow(owner, kViewID);
+        if (!owner) return;
+        objc_setAssociatedObject(owner, &kSyncQueuedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIScrollView *live = SGRLibraryListIn(owner);
+        id current = [NSUserDefaults.standardUserDefaults objectForKey:SGRKeyLibraryLayout];
+        if (!owner.window || live.tracking || live.decelerating || objc_getAssociatedObject(live, &kPendingKey) ||
+            !SGRLibraryLayoutValid(current) || wantGrid != SGRLibraryLayoutIsGrid(SGRLibraryLayoutFromObject(current))) return;
+        UIView *button = liveControl(owner, kViewID);
+        if (button) activateRow(owner, button, kViewID);
     });
+}
+
+#pragma mark - Singles in Downloaded
+
+// With Downloaded chosen, a chip of ours stands after Spotify's last one. A tap chooses Spotify's own Albums there, whose
+// list PinOrder.x cuts to the singles, and Spotify's chosen Albums chip then reads Singles: its look, its place over
+// Downloaded, the tap that leaves it and what the other chips do stay Spotify's.
+static NSString *const kDownloadedID = @"downloaded", *const kDownloadedPrefix = @"downloaded_", *const kDownloadedAlbumsID = @"downloaded_albums";
+
+// Spotify asks for the list on the tap itself; a tap with none asked for by then did nothing.
+static const NSTimeInterval kSinglesTapWait = 1;
+static __weak UIView *singlesPage;   // the library page on screen
+
+typedef NS_ENUM(NSInteger, SGRSinglesPhase) {
+    SGRSinglesOff,
+    SGRSinglesTapped,   // Albums fired, Spotify's chips not yet showing it chosen
+    SGRSinglesShown,
+};
+
+static NSString *singlesTitle(void) {
+    return SGL(@"library.filter.singles", @"Singles");
+}
+
+// `title` drawn as `label` draws its text.
+static NSAttributedString *drawnAs(UILabel *label, NSString *title) {
+    NSMutableAttributedString *text = [label.attributedText mutableCopy];
+    [text replaceCharactersInRange:NSMakeRange(0, text.length) withString:title];
+    return text;
+}
+
+static CGFloat drawnWidth(NSAttributedString *text) {
+    return ceil(text.size.width);
+}
+
+// Spotify's layout has UIKit mirror the row right to left: the frames in it still run from the left, and only the cells
+// are turned back to read. What else stands in the row has to turn itself.
+static BOOL mirrored(UICollectionView *chips) {
+    return [chips convertPoint:CGPointMake(1, 0) toView:chips.superview].x < [chips convertPoint:CGPointZero toView:chips.superview].x;
+}
+
+@interface SGRLibrarySinglesChip : UIControl
+@property (nonatomic, weak) UICollectionView *chips;
+@property (nonatomic, copy) NSIndexPath *albums;
+@property (nonatomic, strong) SGAccountScope *account;
+@property (nonatomic, readonly) SGRSinglesPhase phase;
+@end
+
+@implementation SGRLibrarySinglesChip {
+    UIView *_pill;
+    UILabel *_label;
+    NSAttributedString *_text;   // as Spotify's chip had it; a theme recolors the label's own
+    CGFloat _padding, _room, _written;
+    NSUInteger _taps;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    _pill = [UIView new];
+    _pill.userInteractionEnabled = NO;
+    [self addSubview:_pill];
+    _label = [UILabel new];
+    _label.textAlignment = NSTextAlignmentCenter;
+    [self addSubview:_label];
+    self.accessibilityIdentifier = @"SGR.Library.Singles";
+    self.isAccessibilityElement = YES;
+    self.accessibilityTraits = UIAccessibilityTraitButton;
+    self.accessibilityLabel = singlesTitle();
+    [self addTarget:self action:@selector(sgr_tapped) forControlEvents:UIControlEventTouchUpInside];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(setNeedsLayout) name:SGPageThemeDidChange object:nil];
+    return self;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    if (SGRThemeStyle || SGBelowiOS26() || SGRReduceTransparency()) self.alpha = highlighted ? 0.78 : 1;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect bounds = self.bounds;
+    _pill.frame = bounds;
+    _pill.layer.cornerRadius = bounds.size.height / 2;
+    _pill.layer.cornerCurve = kCACornerCurveContinuous;
+    _label.frame = CGRectInset(bounds, _padding / 2, 0);
+    static char glassKey;
+    SGRGlassCapsuleInside(self, &glassKey, SGRThemeStyle ? CGSizeZero : bounds.size, NO);
+    if (SGRThemeStyle) themeControl(self, YES, NO);
+    else _pill.backgroundColor = nil;
+}
+
+- (void)enter:(SGRSinglesPhase)phase {
+    if (phase == _phase) return;
+    _phase = phase;
+    self.account = phase == SGRSinglesOff ? nil : SGAccountScope.current;
+    if (SGRLibraryPageAbove(self.chips) == singlesPage) SGRLibraryChooseSingles(phase != SGRSinglesOff);
+}
+
+- (void)sgr_tapped {
+    UICollectionView *chips = self.chips;
+    id<UICollectionViewDelegate> delegate = chips.delegate;
+    if (![delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]) return;
+    [self enter:SGRSinglesTapped];
+    SGRLibraryTapSingles();
+    NSUInteger tap = ++_taps;
+    [delegate collectionView:chips didSelectItemAtIndexPath:self.albums];
+    __weak SGRLibrarySinglesChip *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSinglesTapWait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRLibrarySinglesChip *chip = weakSelf;
+        if (chip && chip->_taps == tap && chip.phase == SGRSinglesTapped && SGRLibraryDropUnaskedSingles()) [chip enter:SGRSinglesOff];
+    });
+}
+
+// The room the chip takes past the end of Spotify's chips, given back when it goes.
+- (void)keepRoom:(CGFloat)room {
+    UICollectionView *chips = self.chips;
+    UIEdgeInsets inset = chips.contentInset;
+    CGFloat spotify = inset.right == _written ? inset.right - _room : inset.right;
+    _room = room;
+    _written = spotify + room;
+    if (inset.right == _written) return;
+    inset.right = _written;
+    chips.contentInset = inset;
+}
+
+- (void)leave {
+    if (!self.superview) return;
+    [self removeFromSuperview];
+    [self keepRoom:0];
+}
+
+// After Spotify's last chip, as far from it as the chips stand from each other, in the text and padding of `albums`.
+- (void)standAfter:(NSArray<UICollectionViewLayoutAttributes *> *)row like:(UILabel *)label width:(CGFloat)width {
+    UICollectionView *chips = self.chips;
+    CGRect first = row.firstObject.frame, before = row[row.count - 2].frame, last = row.lastObject.frame;
+    NSAttributedString *text = drawnAs(label, singlesTitle());
+    if (![_text isEqualToAttributedString:text]) {
+        _text = text;
+        _label.attributedText = text;
+        _label.textAlignment = NSTextAlignmentCenter;
+        [self setNeedsLayout];
+    }
+    _padding = width - drawnWidth(label.attributedText);
+    CGFloat gap = CGRectGetMinX(last) - CGRectGetMaxX(before);
+    CGFloat own = drawnWidth(text) + _padding;
+    CGRect frame = CGRectMake(CGRectGetMaxX(last) + gap, CGRectGetMinY(last), own, last.size.height);
+    BOOL coming = self.superview != chips;
+    if (coming || !CGRectEqualToRect(self.frame, frame)) {
+        [UIView performWithoutAnimation:^{
+            if (coming) self.transform = mirrored(chips) ? CGAffineTransformMakeScale(-1, 1) : CGAffineTransformIdentity;
+            self.frame = frame;
+            if (coming) [chips addSubview:self];
+            [self layoutIfNeeded];
+        }];
+    }
+    [self keepRoom:MAX(0, CGRectGetMaxX(frame) + CGRectGetMinX(first) - chips.contentSize.width)];
+}
+@end
+
+// What Spotify's Albums chip said before it read Singles.
+@interface SGRSinglesTitle : NSObject
+@property (nonatomic, copy) NSString *text;
+@property (nonatomic) CGFloat padding;
+@property (nonatomic, strong) NSMapTable<UIView *, NSString *> *spoken;
+@end
+@implementation SGRSinglesTitle
+@end
+
+static void readSingles(UIView *cell, CGRect place, BOOL fromRight) {
+    UILabel *label = shownLabel(cell);
+    if (!label) return;
+    NSString *title = singlesTitle();
+    SGRSinglesTitle *was = objc_getAssociatedObject(cell, &kSinglesTitleKey);
+    if (!was || ![label.text isEqualToString:title]) {
+        NSString *albums = label.text;
+        if (!was) {
+            was = [SGRSinglesTitle new];
+            was.text = albums;
+            was.padding = place.size.width - drawnWidth(label.attributedText);
+            was.spoken = NSMapTable.weakToStrongObjectsMapTable;
+            objc_setAssociatedObject(cell, &kSinglesTitleKey, was, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        label.attributedText = drawnAs(label, title);
+        // A label with no name of its own reads its text, so what still says Albums was given it.
+        SGForEachView(cell, ^(UIView *view) {
+            NSString *spoken = view.accessibilityLabel;
+            if (![spoken containsString:albums]) return;
+            [was.spoken setObject:spoken forKey:view];
+            view.accessibilityLabel = [spoken stringByReplacingOccurrencesOfString:albums withString:title];
+        });
+    }
+    CGFloat width = was.padding + drawnWidth(label.attributedText);
+    CGRect frame = CGRectMake(fromRight ? CGRectGetMaxX(place) - width : CGRectGetMinX(place), CGRectGetMinY(place), width, place.size.height);
+    if (!CGRectEqualToRect(cell.frame, frame)) cell.frame = frame;
+}
+
+// Spotify slides a copy of the chip over the row, beside it and so not mirrored with it, until the cell itself shows.
+static void readSinglesInCopies(UICollectionView *chips) {
+    for (UIView *copy in chips.superview.subviews)
+        if ([copy.accessibilityIdentifier isEqualToString:kDownloadedAlbumsID]) readSingles(copy, copy.frame, mirrored(chips));
+}
+
+// Spotify may give the cell to another chip, or keep it and find its own title unchanged, so ours goes from both.
+static void readAlbums(UICollectionViewCell *cell, CGRect place) {
+    SGRSinglesTitle *was = objc_getAssociatedObject(cell, &kSinglesTitleKey);
+    if (!was) return;
+    objc_setAssociatedObject(cell, &kSinglesTitleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSString *title = singlesTitle();
+    UILabel *label = shownLabel(cell);
+    if ([label.text isEqualToString:title]) label.attributedText = drawnAs(label, was.text);
+    for (UIView *view in was.spoken) {
+        NSString *spoken = [was.spoken objectForKey:view];
+        if ([view.accessibilityLabel isEqualToString:[spoken stringByReplacingOccurrencesOfString:was.text withString:title]])
+            view.accessibilityLabel = spoken;
+    }
+    if (!CGRectEqualToRect(cell.frame, place)) cell.frame = place;
+}
+
+// Spotify's name for a chip, on the chip view in its cell.
+static NSString *chipID(UICollectionViewCell *cell) {
+    if ([NSStringFromClass(cell.class) containsString:kClearChipMarker]) return nil;
+    return SGFirstView(cell, ^BOOL(UIView *view) { return view.accessibilityIdentifier.length > 0; }).accessibilityIdentifier;
+}
+
+// After every pass of the root's chips: what they show chosen says whether our chip stands and whether Singles is on.
+static void laySingles(UICollectionView *chips) {
+    if (!SGRLibrarySinglesOn() || !chips.window || !SGRLibraryPageAbove(chips)) return;
+    // Scrolling changes nothing here but which chips are on screen, and between two of their edges not even that.
+    CGFloat x = chips.contentOffset.x;
+    if (chips.isDragging || chips.isDecelerating) {
+        NSValue *seen = objc_getAssociatedObject(chips, &kSinglesSeenKey);
+        if (seen && x >= seen.CGPointValue.x && x <= seen.CGPointValue.y) return;
+    }
+    SGRLibrarySinglesChip *singles = objc_getAssociatedObject(chips, &kSinglesKey);
+    NSMutableDictionary<NSIndexPath *, UICollectionViewLayoutAttributes *> *places = [NSMutableDictionary dictionary];
+    NSMutableArray<UICollectionViewLayoutAttributes *> *row = [NSMutableArray array];
+    for (NSInteger section = 0; section < chips.numberOfSections; section++) {
+        for (NSInteger item = 0; item < [chips numberOfItemsInSection:section]; item++) {
+            NSIndexPath *path = [NSIndexPath indexPathForItem:item inSection:section];
+            UICollectionViewLayoutAttributes *place = [chips layoutAttributesForItemAtIndexPath:path];
+            if (!place) return;
+            places[path] = place;
+            [row addObject:place];
+        }
+    }
+    if (row.count < 2) return;
+    CGPoint seen = CGPointMake(-CGFLOAT_MAX, CGFLOAT_MAX);
+    for (UICollectionViewLayoutAttributes *place in row) {
+        for (NSNumber *edge in @[@(CGRectGetMinX(place.frame) - chips.bounds.size.width), @(CGRectGetMaxX(place.frame))]) {
+            if (edge.doubleValue <= x) seen.x = MAX(seen.x, edge.doubleValue);
+            else seen.y = MIN(seen.y, edge.doubleValue);
+        }
+    }
+    objc_setAssociatedObject(chips, &kSinglesSeenKey, [NSValue valueWithCGPoint:seen], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    UICollectionViewCell *albums = nil;
+    BOOL elsewhere = singles && !places[singles.albums];
+    for (UICollectionViewCell *cell in chips.visibleCells) {
+        NSString *name = chipID(cell);
+        if (!name) continue;
+        if ([name isEqualToString:kDownloadedAlbumsID]) {
+            albums = cell;
+            continue;
+        }
+        UICollectionViewLayoutAttributes *own = places[[chips indexPathForCell:cell]];
+        if (own) readAlbums(cell, own.frame);
+        if ([name hasPrefix:kDownloadedPrefix] ? selectedChip(cell) : ![name isEqualToString:kDownloadedID]) elsewhere = YES;
+    }
+    if (singles.phase != SGRSinglesOff && singles.account != SGAccountScope.current) [singles enter:SGRSinglesOff];
+
+    NSIndexPath *path = albums ? [chips indexPathForCell:albums] : nil;
+    if (path && places[path]) {
+        CGRect place = places[path].frame;
+        singles.albums = path;
+        BOOL chosen = selectedChip(albums);
+        if (chosen && singles.phase == SGRSinglesTapped) [singles enter:SGRSinglesShown];
+        if (!chosen && singles.phase == SGRSinglesShown) [singles enter:SGRSinglesOff];
+        if (chosen && singles.phase == SGRSinglesShown) {
+            readSingles(albums, place, NO);
+            readSinglesInCopies(chips);
+        } else readAlbums(albums, place);
+        UILabel *label = chosen ? nil : shownLabel(albums);
+        if (label) {
+            if (!singles) {
+                singles = [[SGRLibrarySinglesChip alloc] initWithFrame:CGRectZero];
+                singles.chips = chips;
+                singles.albums = path;
+                objc_setAssociatedObject(chips, &kSinglesKey, singles, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            [singles standAfter:row like:label width:place.size.width];
+        } else [singles leave];
+    } else if (elsewhere) {
+        [singles enter:SGRSinglesOff];
+        [singles leave];
+    }
+}
+
+void SGRLibrarySinglesPage(UIView *page, BOOL shown) {
+    if (!SGRLibrarySinglesOn() || !page) return;
+    if (!shown) {
+        // Two pages can change places, the one coming on screen first.
+        if (page != singlesPage) return;
+        singlesPage = nil;
+        SGRLibraryChooseSingles(NO);
+        return;
+    }
+    singlesPage = page;
+    UICollectionView *chips = chipsIn(filtersOf(page));
+    SGRLibrarySinglesChip *singles = chips ? objc_getAssociatedObject(chips, &kSinglesKey) : nil;
+    SGRLibraryChooseSingles(singles.phase != SGRSinglesOff && singles.account == SGAccountScope.current);
 }
 
 #pragma mark - the menu
@@ -539,7 +990,7 @@ NSArray<UIMenuElement *> *SGRLibraryMenuElements(UIView *page) {
                                                      handler:^(UIAction *a) {
                     if (current) return;
                     UIView *owner = weakPage;
-                    if (owner) objc_setAssociatedObject(owner, &kLayoutSyncedKey, @(SGRLibraryLayoutIsGrid(option)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    if (owner) objc_setAssociatedObject(owner, &kLayoutSyncedKey, needsToggle ? nil : @(currentlyGrid), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     SGSetInt(SGRKeyLibraryLayout, option);
                     [NSNotificationCenter.defaultCenter postNotificationName:SGRLibraryLayoutDidChangeNotification object:nil];
                     if (owner && needsToggle) fireRow(owner, kViewID);

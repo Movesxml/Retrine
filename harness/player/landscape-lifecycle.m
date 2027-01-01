@@ -2,6 +2,7 @@
 #import "../harness-fail.h"
 #import "../harness-wait.h"
 #import "Redesigned/Player/Player.h"
+#import "Redesigned/Player/PlayerChorus.h"
 #import "Redesigned/Player/PlayerLandscape.h"
 #import "Redesigned/Player/PlayerLyricLine.h"
 #import "Redesigned/Kit/SGRKit.h"
@@ -16,6 +17,9 @@
 #import <objc/runtime.h>
 
 extern double landscapeSeek;
+extern SEL landscapeCommand;
+extern NSURL *SGTitleHarnessClip;
+extern UIColor *SGTitleHarnessLit;
 @interface LandscapeTouch : UITouch
 @property(nonatomic) CGPoint at;
 @end
@@ -27,6 +31,7 @@ extern double landscapeSeek;
 - (void)rest;
 - (void)wake;
 - (void)showButtons:(BOOL)shown;
+- (void)setMixerOpen:(BOOL)open;
 @end
 
 static NSInteger subscriptions = 1; // An independent UIKit client stays subscribed.
@@ -84,7 +89,93 @@ static UIWindow *landscape(UIWindowScene *scene) {
 
 __weak UIWindow *queueWindow;
 static UIControl *nativeSave;
-static BOOL picker;
+__attribute__((objc_runtime_name("NavigationUI_SheetImpl.ContainerViewController")))
+@interface PlayerSheet : UIViewController @end
+@implementation PlayerSheet @end
+__attribute__((objc_runtime_name("PlaylistCuration_AddToPlaylistImpl.ATPContainerViewController")))
+@interface PlaylistPicker : UIViewController @end
+@implementation PlaylistPicker @end
+@interface QueuePage : UIViewController @end
+@implementation QueuePage
+- (NSURL *)URI { return [NSURL URLWithString:@"spotify:now-playing:queue"]; }
+@end
+
+static PlayerSheet *presentSheet(UIWindow *window, UIViewController *content, BOOL deferred) {
+    PlayerSheet *sheet = [PlayerSheet new];
+    // Catalyst bridges page sheets to a separate Mac window; model the phone's in-window presentation.
+    sheet.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    dispatch_block_t load = ^{
+        [sheet addChildViewController:content];
+        [content didMoveToParentViewController:sheet];
+    };
+    if (!deferred) load();
+    [window.rootViewController presentViewController:sheet animated:NO completion:deferred ? load : NULL];
+    return sheet;
+}
+
+static void checkSheet(UIWindow *shown, Class content, dispatch_block_t next) {
+    UIViewController *screen = shown.rootViewController;
+    HarnessWhen(@"landscape sheet content", ^BOOL {
+        UIViewController *sheet = screen.presentedViewController;
+        return sheet.childViewControllers.count && !sheet.isBeingPresented;
+    }, ^{
+        UIViewController *sheet = screen.presentedViewController;
+        HARNESS_CHECK([sheet.childViewControllers.firstObject isKindOfClass:content]);
+        HARNESS_CHECK(shown.isKeyWindow);
+        HARNESS_CHECK(sheet.view.window == shown);
+        HARNESS_CHECK(screen.supportedInterfaceOrientations == UIInterfaceOrientationMaskLandscape);
+        [sheet dismissViewControllerAnimated:NO completion:^{
+            HARNESS_CHECK(!screen.presentedViewController);
+            HARNESS_CHECK(shown.isKeyWindow);
+            HARNESS_CHECK(landscape(shown.windowScene) == shown);
+            next();
+        }];
+    });
+}
+
+static BOOL pickerOnSave;
+
+static void installSave(UIWindow *window) {
+    pickerOnSave = NO;
+    nativeSave = [UIControl new];
+    nativeSave.accessibilityIdentifier = @"Components.UI.AddToButton";
+    [nativeSave addAction:[UIAction actionWithHandler:^(UIAction *action) {
+        BOOL picker = nativeSave.selected || pickerOnSave;
+        nativeSave.selected = YES;
+        if (picker) presentSheet(window, [PlaylistPicker new], YES);
+    }] forControlEvents:UIControlEventPrimaryActionTriggered];
+    [window addSubview:nativeSave];
+}
+
+static void checkNativeButtons(UIWindow *window, dispatch_block_t next) {
+    UIWindow *shown = landscape(window.windowScene);
+    UIControl *queue = [UIControl new];
+    queue.accessibilityIdentifier = @"QueueButtonNowPlaying";
+    [queue addAction:[UIAction actionWithHandler:^(UIAction *action) {
+        dispatch_async(dispatch_get_main_queue(), ^{ presentSheet(window, [QueuePage new], YES); });
+    }] forControlEvents:UIControlEventPrimaryActionTriggered];
+    [window addSubview:queue];
+    installSave(window);
+    SGRGlyphButton *add = [shown.rootViewController valueForKey:@"_add"];
+    pickerOnSave = YES;
+    add.onTap();
+    HARNESS_CHECK(nativeSave.selected);
+    checkSheet(shown, PlaylistPicker.class, ^{
+        pickerOnSave = NO;
+        add.onTap();
+        checkSheet(shown, PlaylistPicker.class, ^{
+            SGRGlyphButton *footer = [shown.rootViewController valueForKey:@"_queue"];
+            footer.onTap();
+            checkSheet(shown, QueuePage.class, ^{
+                [queue removeFromSuperview];
+                [nativeSave removeFromSuperview];
+                nativeSave = nil;
+                next();
+            });
+        });
+    });
+}
+
 void SGRPlayerShowQueue(UIView *from, BOOL fromBar) {
     HARNESS_CHECK(!fromBar);
     queueWindow = from.window;
@@ -92,8 +183,8 @@ void SGRPlayerShowQueue(UIView *from, BOOL fromBar) {
 UIControl *SGRPlayerSaveControl(void) { return nativeSave; }
 NSString *SGRFireControl(UIControl *control) {
     HARNESS_CHECK(control == nativeSave);
-    if (control.selected) picker = control.window.isKeyWindow && !landscape(control.window.windowScene);
-    else control.selected = YES;
+    if (control.selected) presentSheet(control.window, [PlaylistPicker new], NO);
+    else [control sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
     return @"primary action";
 }
 
@@ -123,11 +214,36 @@ static void checkRepeat(SGRLandscapeLyricsController *screen, UIButton *repeat, 
         SPTPlayerOptions *options = SGPlayerState().options;
         HARNESS_CHECK(options.repeatingTrack == (mode.integerValue == 2));
         HARNESS_CHECK(options.repeatingContext == (mode.integerValue == 1 || (mode.integerValue == 2 && !blockContext)));
-        HARNESS_CHECK([repeat.tintColor isEqual:mode.integerValue ? UIColor.systemGreenColor : UIColor.whiteColor]);
+        HARNESS_CHECK([repeat.tintColor isEqual:mode.integerValue ? UIColor.magentaColor : UIColor.whiteColor]);
     }
 }
 
-static void checkManual(UIWindow *window) {
+static void checkUnrelatedSheet(UIWindow *window, dispatch_block_t next) {
+    UIWindowScene *scene = window.windowScene;
+    UIWindow *shown = landscape(scene);
+    installSave(window);
+    SGRGlyphButton *add = [shown.rootViewController valueForKey:@"_add"];
+    add.onTap();
+    HARNESS_CHECK(nativeSave.selected && shown.isKeyWindow && !shown.rootViewController.presentedViewController);
+    SGRGlyphButton *devices = [shown.rootViewController valueForKey:@"_route"];
+    devices.onTap();
+    PlayerSheet *other = presentSheet(window, [UIViewController new], YES);
+    HarnessWhen(@"unrequested sheet returns to Spotify's window", ^BOOL {
+        return other.childViewControllers.count && window.isKeyWindow;
+    }, ^{
+        HARNESS_CHECK(!landscape(scene));
+        HARNESS_CHECK(other.view.window == window);
+        [other dismissViewControllerAnimated:NO completion:^{
+            [nativeSave removeFromSuperview];
+            nativeSave = nil;
+            settings(NO, NO);
+            puts("PASS manual entry, escape, queue, landscape picker and unrelated sheet handoff");
+            next();
+        }];
+    });
+}
+
+static void checkManual(UIWindow *window, dispatch_block_t next) {
     UIWindowScene *scene = window.windowScene;
     LandscapeDevice *device = LandscapeDevice.currentDevice;
     SGRPlayerRotateLyrics();
@@ -153,7 +269,8 @@ static void checkManual(UIWindow *window) {
     HARNESS_CHECK([[screen valueForKey:@"_actions"] count] == 0);
     UIView *controls = [screen valueForKey:@"_controls"];
     NSArray *transport = @[[screen valueForKey:@"_previous"], [screen valueForKey:@"_play"], [screen valueForKey:@"_next"]];
-    for (UIView *button in transport) HARNESS_CHECK([button isDescendantOfView:controls]);
+    HARNESS_CHECK(!controls.alpha);
+    for (UIView *button in transport) HARNESS_CHECK(![button isDescendantOfView:controls]);
     buttons(SGRLandscapeQueue, SGRLandscapeRepeat);
     [screen.view layoutIfNeeded];
     NSArray<UIButton *> *extras = [screen valueForKey:@"_actions"];
@@ -181,10 +298,14 @@ static void checkManual(UIWindow *window) {
     checkRepeat(screen, repeat, YES, YES, @[]);
     puts("PASS repeat 0-1-2-0, 0-1-0, 0-2-0 and disabled");
     HARNESS_CHECK(!timer.valid && [[screen valueForKey:@"_rest"] isValid] && SGPlayerState().options.shufflingContext &&
-                  [shuffle.tintColor isEqual:UIColor.systemGreenColor]);
-    nativeSave = [UIControl new];
-    nativeSave.accessibilityIdentifier = @"Components.UI.AddToButton";
-    [window addSubview:nativeSave];
+                  [shuffle.tintColor isEqual:UIColor.magentaColor]);
+    SGTitleHarnessLit = UIColor.cyanColor;
+    post(SGRNowPlayingArtworkDidChangeNotification);
+    HARNESS_CHECK([shuffle.tintColor isEqual:UIColor.cyanColor]);
+    SGTitleHarnessLit = nil;
+    post(SGRNowPlayingArtworkDidChangeNotification);
+    puts("PASS chosen shuffle and repeat wear the player's lit color and follow it");
+    installSave(window);
     SGRGlyphButton *add = [screen valueForKey:@"_add"];
     nativeSave.selected = YES;
     [screen playerStateDidChange:SGPlayerState()];
@@ -204,18 +325,22 @@ static void checkManual(UIWindow *window) {
     SGTitleHarnessState(@"spotify:track:C", @"Next", @"Artist", NO);
     HARNESS_CHECK([add.glyph.symbol isEqual:@"plus"]);
     HARNESS_CHECK([save.tintColor isEqual:UIColor.whiteColor]);
-    nativeSave.selected = YES;
-    [screen playerStateDidReport:SGPlayerState()];
+    pickerOnSave = YES;
     [save sendActionsForControlEvents:UIControlEventTouchUpInside];
-    HARNESS_CHECK(picker && subscriptions == 1);
-    [nativeSave removeFromSuperview];
-    nativeSave = nil;
-    SGRPlayerRotateLyrics();
-    NSArray<UIButton *> *reopened = [landscape(scene).rootViewController valueForKey:@"_actions"];
-    HARNESS_CHECK(reopened.count == 1 && !reopened.firstObject.enabled);
-    [landscape(scene).rootViewController accessibilityPerformEscape];
-    settings(NO, NO);
-    puts("PASS manual entry, alignment, escape, live action slots, queue window and native picker handoff");
+    HARNESS_CHECK(nativeSave.selected);
+    checkSheet(screen.view.window, PlaylistPicker.class, ^{
+        [screen playerStateDidReport:SGPlayerState()];
+        [save sendActionsForControlEvents:UIControlEventTouchUpInside];
+        checkSheet(screen.view.window, PlaylistPicker.class, ^{
+            HARNESS_CHECK(subscriptions == 2 && [screen accessibilityPerformEscape] && subscriptions == 1);
+            [nativeSave removeFromSuperview];
+            nativeSave = nil;
+            SGRPlayerRotateLyrics();
+            NSArray<UIButton *> *reopened = [landscape(scene).rootViewController valueForKey:@"_actions"];
+            HARNESS_CHECK(reopened.count == 1 && !reopened.firstObject.enabled);
+            checkUnrelatedSheet(window, next);
+        });
+    });
 }
 
 static void options(BOOL enabled) {
@@ -252,6 +377,28 @@ static void checkBackground(SGRLandscapeLyricsController *screen) {
     HARNESS_CHECK(photo.superview == field && field.motionHeld && field.backdropCovered);
     background(SGRPlayerBackgroundAnimated);
     HARNESS_CHECK(!photo.superview && !field.backdropCovered && !field.motionHeld && field.fluid);
+    SGRLandscapeCover *cover = [screen valueForKey:@"cover"];
+    SGTitleHarnessClip = [NSURL fileURLWithPath:@"/landscape-fixture.mp4"];
+    SGTitleHarnessState(@"spotify:track:A", @"Song", @"Artist", NO);
+    id firstPlayer = [cover valueForKey:@"player"], firstLooper = [cover valueForKey:@"looper"];
+    HARNESS_CHECK(firstPlayer && firstLooper && [cover valueForKey:@"clip"] && field.motionHeld);
+    [NSUserDefaults.standardUserDefaults setVolatileDomain:@{SGRKeyPlayerLandscape:@YES, SGRKeyLyricsLandscape:@NO,
+        SGRKeyPlayerBackground:@(SGRPlayerBackgroundAnimated), SGRKeyLandscapeArtworkStyle:@(SGRLandscapeArtworkNone)}
+        forName:NSArgumentDomain];
+    post(NSUserDefaultsDidChangeNotification);
+    [screen.view layoutIfNeeded];
+    post(SGRPlayerMotionDidChangeNotification);
+    post(SGRNowPlayingArtworkDidChangeNotification);
+    HARNESS_CHECK(cover.hidden && cover.suppressesClip && ![cover valueForKey:@"player"] && ![cover valueForKey:@"looper"] &&
+                  ![cover valueForKey:@"clip"] && !field.motionHeld);
+    background(SGRPlayerBackgroundAnimated);
+    [screen.view layoutIfNeeded];
+    post(SGRNowPlayingArtworkDidChangeNotification);
+    id restoredPlayer = [cover valueForKey:@"player"], restoredLooper = [cover valueForKey:@"looper"];
+    HARNESS_CHECK(!cover.hidden && !cover.suppressesClip && !CGRectIsEmpty(cover.bounds) && field.motionHeld &&
+                  restoredPlayer && restoredPlayer != firstPlayer && restoredLooper && restoredLooper != firstLooper &&
+                  [cover valueForKey:@"clip"]);
+    SGTitleHarnessClip = nil;
     SGTitleHarnessState(@"spotify:track:no-clip", @"Song", @"Artist", NO);
     HARNESS_CHECK(field.flows && !field.fluid);
     background(SGRPlayerBackgroundVisualiser);
@@ -275,10 +422,292 @@ static void checkTransport(SGRLandscapeLyricsController *screen, CGSize size, CG
     }
     UIView *transport = [shaderViews objectForKey:@20];
     HARNESS_CHECK(transport && !CGRectIsEmpty(row) && CGRectEqualToRect([transport convertRect:transport.bounds toView:view], row));
+    HARNESS_CHECK([transport isDescendantOfView:[screen valueForKey:@"_controls"]]);
     CGPoint empty = CGPointMake(CGRectGetMidX(row), 1);
     HARNESS_CHECK(CGRectContainsPoint(view.bounds, empty));
     for (UIView *element in shaderViews.objectEnumerator)
         HARNESS_CHECK(!CGRectContainsPoint([element convertRect:element.bounds toView:view], empty));
+}
+
+static void checkLyricsRow(SGRLandscapeLyricsController *screen) {
+    UIView *view = screen.view;
+    [view layoutIfNeeded];
+    UIView *transport = [shaderViews objectForKey:@20];
+    HARNESS_CHECK(transport.alpha == 1 && !transport.hidden);
+    CGRect row = CGRectNull;
+    NSDictionary *buttons = @{@11:@"_previous", @10:@"_play", @12:@"_next"};
+    for (NSNumber *slot in buttons) {
+        UIControl *button = [screen valueForKey:buttons[slot]];
+        HARNESS_CHECK(button == [shaderViews objectForKey:slot] && button.alpha == 1 && !button.hidden && button.enabled);
+        CGRect frame = [button convertRect:button.bounds toView:view];
+        CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+        HARNESS_CHECK([view hitTest:center withEvent:nil] == button && button.accessibilityLabel.length);
+        row = CGRectUnion(row, frame);
+    }
+    HARNESS_CHECK(CGRectContainsRect(UIEdgeInsetsInsetRect(view.bounds, view.safeAreaInsets), row));
+    HARNESS_CHECK(CGRectEqualToRect([transport convertRect:transport.bounds toView:view], row));
+    for (NSString *key in @[@"_stage", @"_mixerHost", @"_scrubber", @"_chorus", @"_close", @"_clock", @"_head",
+                            @"_lyricsButton", @"_mixerButton", @"_route", @"_routeName", @"_queue"]) {
+        UIView *other = [screen valueForKey:key];
+        if (other.alpha && !other.hidden) HARNESS_CHECK(!CGRectIntersectsRect(row, other.frame));
+    }
+    SGRLandscapeCover *cover = [screen valueForKey:@"_cover"];
+    if (cover.framed) HARNESS_CHECK(!CGRectIntersectsRect(row, cover.frame));
+    for (UIView *action in [screen valueForKey:@"_actions"]) HARNESS_CHECK(!CGRectIntersectsRect(row, action.frame));
+}
+
+static void checkChorusTarget(SGRLandscapeLyricsController *screen) {
+    SGTitleHarnessState(@"spotify:track:chorus", @"Chorus", @"Artist", NO);
+    SGRChorusRead();
+    SGRChorusButton *chorus = [screen valueForKey:@"_chorus"];
+    SGRPlayerScrubber *bar = [screen valueForKey:@"_scrubber"];
+    HARNESS_CHECK(SGRChorusAhead() && !chorus.hidden);
+    UIFont *original = bar.played.font;
+    for (UIContentSizeCategory category in @[UIContentSizeCategoryLarge, UIContentSizeCategoryExtraExtraLarge]) {
+        UITraitCollection *traits = [UITraitCollection traitCollectionWithPreferredContentSizeCategory:category];
+        bar.played.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote compatibleWithTraitCollection:traits];
+        [bar setNeedsLayout];
+        [screen.view setNeedsLayout];
+        checkLyricsRow(screen);
+        UIEdgeInsets reach = chorus.reach;
+        CGRect target = UIEdgeInsetsInsetRect(chorus.frame, UIEdgeInsetsMake(-reach.top, -reach.left, -reach.bottom, -reach.right));
+        UIView *row = [shaderViews objectForKey:@20];
+        HARNESS_CHECK(!CGRectIntersectsRect(target, row.frame));
+        CGPoint lowerEdge = CGPointMake(CGRectGetMidX(target), CGRectGetMaxY(target) - 0.5);
+        HARNESS_CHECK([screen.view hitTest:lowerEdge withEvent:nil] == chorus);
+        UIView *stage = [screen valueForKey:@"_stage"];
+        HARNESS_CHECK(!CGRectIntersectsRect(stage.frame, CGRectUnion(target, bar.frame)));
+        [screen setMixerOpen:YES];
+        UIView *mixer = [screen valueForKey:@"_mixerHost"];
+        HARNESS_CHECK(!CGRectIntersectsRect(mixer.frame, CGRectUnion(target, bar.frame)));
+        [screen setMixerOpen:NO];
+    }
+    bar.played.font = original;
+    [bar setNeedsLayout];
+    SGTitleHarnessState(@"spotify:track:A", @"Song", @"Artist", NO);
+    SGRChorusRead();
+}
+
+static NSArray<NSNumber *> *sungLines(SGRLandscapeLyricsController *screen);
+static void checkSungLines(SGRLandscapeLyricsController *screen, NSString *name, NSArray<NSNumber *> *before);
+
+static void checkLyricsTransport(SGRLandscapeLyricsController *screen) {
+    struct {
+        SGRLandscapeArtworkStyle style;
+        BOOL cinema, right;
+        CGFloat width, height, inset;
+    } cases[] = {
+        {SGRLandscapeArtworkFill, NO, NO, 667, 375, 0},
+        {SGRLandscapeArtworkFill, NO, YES, 844, 390, 47},
+        {SGRLandscapeArtworkCentred, NO, NO, 932, 430, 64},
+        {SGRLandscapeArtworkCentred, NO, YES, 667, 375, 0},
+        {SGRLandscapeArtworkNone, NO, NO, 667, 375, 0},
+        {SGRLandscapeArtworkNone, NO, NO, 844, 390, 47},
+        {SGRLandscapeArtworkNone, NO, NO, 926, 428, 47},
+        {SGRLandscapeArtworkFill, YES, NO, 932, 430, 64},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        [NSUserDefaults.standardUserDefaults setVolatileDomain:@{
+            SGRKeyPlayerLandscape:@YES, SGRKeyLyricsLandscape:@NO, SGRKeyLandscapeProgress:@YES, SGRKeyLandscapeClock:@YES,
+            SGRKeyPlayerChorusButton:@(cases[i].style == SGRLandscapeArtworkNone),
+            SGRKeyLandscapeButton1:@(SGRLandscapeSave), SGRKeyLandscapeButton2:@(SGRLandscapeQueue),
+            SGRKeyLandscapeArtworkStyle:@(cases[i].style), SGRKeyLandscapeCinema:@(cases[i].cinema), SGRKeyLandscapeRight:@(cases[i].right)
+        } forName:NSArgumentDomain];
+        post(NSUserDefaultsDidChangeNotification);
+        CGFloat inset = cases[i].inset;
+        screen.additionalSafeAreaInsets = UIEdgeInsetsMake(0, inset, inset ? 21 : 0, inset);
+        screen.view.bounds = CGRectMake(0, 0, cases[i].width, cases[i].height);
+        [screen.view setNeedsLayout];
+        HARNESS_CHECK([[screen valueForKey:@"_actions"] count] == 2 && ![[screen valueForKey:@"_scrubber"] isHidden]);
+        checkLyricsRow(screen);
+        if (cases[i].style == SGRLandscapeArtworkNone) {
+            checkChorusTarget(screen);
+            [screen.view layoutIfNeeded];
+            UIView *stage = [screen valueForKey:@"_stage"];
+            HARNESS_CHECK(CGRectGetMinY(stage.frame) >= CGRectGetMaxY([[screen valueForKey:@"_head"] frame]));
+            NSArray *sung = sungLines(screen);
+            [screen rest];
+            [screen.view layoutIfNeeded];
+            HARNESS_CHECK([[screen valueForKey:@"alone"] boolValue]);
+            HARNESS_CHECK(!CGRectIntersectsRect(stage.frame, [[screen valueForKey:@"_clock"] frame]));
+            checkSungLines(screen, @"No artwork resting", sung);
+            [screen wake];
+            [screen.view layoutIfNeeded];
+            checkSungLines(screen, @"No artwork awake", sung);
+        }
+    }
+    [screen setMixerOpen:YES];
+    checkLyricsRow(screen);
+    [screen setMixerOpen:NO];
+    checkLyricsRow(screen);
+    [screen rest];
+    HARNESS_CHECK([[screen valueForKey:@"alone"] boolValue] && ![[shaderViews objectForKey:@20] alpha]);
+    [screen wake];
+    checkLyricsRow(screen);
+    for (NSString *key in @[@"_previous", @"_play", @"_next"]) {
+        NSTimer *timer = [screen valueForKey:@"_rest"];
+        UIControl *button = [screen valueForKey:key];
+        [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+        HARNESS_CHECK(timer && !timer.valid && [[screen valueForKey:@"_rest"] isValid]);
+        if ([key isEqual:@"_previous"]) HARNESS_CHECK(landscapeCommand == @selector(skipToPreviousTrackWithOptions:));
+        else if ([key isEqual:@"_play"]) HARNESS_CHECK(landscapeCommand == @selector(pause:));
+        else HARNESS_CHECK(landscapeCommand == @selector(skipToNextTrackWithOptions:));
+    }
+}
+
+@interface SGRKaraokeView (Harness)
+- (CGFloat)restingAnchor;
+@end
+
+// Where the sung line rests on the screen with each Active line position.
+static NSArray<NSNumber *> *sungLines(SGRLandscapeLyricsController *screen) {
+    SGRKaraokeView *lyrics = [screen valueForKey:@"_lyrics"];
+    HARNESS_CHECK(lyrics.landscapePlayerColumn && lyrics.sizePlace == SGRLyricsPlaceFullScreen);
+    [lyrics setValue:[UIFont systemFontOfSize:30] forKey:@"_font"];
+    NSMutableArray<NSNumber *> *places = [NSMutableArray array];
+    for (NSInteger position = SGRLyricsAnchorDefault; position <= SGRLyricsAnchorCenter; position++) {
+        [lyrics setValue:@(position) forKey:@"_anchor"];
+        [places addObject:@([lyrics convertPoint:CGPointMake(0, lyrics.restingAnchor) toView:screen.view].y)];
+    }
+    return places;
+}
+
+static void checkSungLines(SGRLandscapeLyricsController *screen, NSString *name, NSArray<NSNumber *> *before) {
+    NSArray<NSNumber *> *now = sungLines(screen);
+    for (NSUInteger i = 0; i < before.count; i++)
+        if (fabs(now[i].doubleValue - before[i].doubleValue) >= 0.5)
+            HARNESS_FAIL(@"%@: the sung line at position %lu went from %@ to %@", name, (unsigned long)i, before[i], now[i]);
+}
+
+static void checkLyricsLayout(SGRLandscapeLyricsController *screen, NSString *name, CGFloat before, BOOL cinema, BOOL fill) {
+    UIView *view = screen.view, *stage = [screen valueForKey:@"_stage"];
+    // What a DJ's song adds to the title's row.
+    for (NSString *key in @[@"_add", @"_refuse"]) [[screen valueForKey:key] setHidden:NO];
+    [view setNeedsLayout];
+    checkLyricsRow(screen);
+    // An iPhone on its side has no inset on top; the Mac window's title bar may leave one.
+    UIEdgeInsets insets = view.safeAreaInsets;
+    CGFloat titleBar = insets.top;
+    insets.top = 0;
+    CGRect safe = UIEdgeInsetsInsetRect(view.bounds, insets);
+    CGFloat tall = CGRectGetHeight(stage.frame) + (cinema ? 0 : titleBar);
+    if (tall < before * (cinema ? 1.5 : 1.3) || !CGRectContainsRect(safe, CGRectInset(stage.frame, SGRPlayerSideMargin, 0)))
+        HARNESS_FAIL(@"%@: lines %@ in %@, %g pt tall before", name, NSStringFromCGRect(stage.frame), NSStringFromCGRect(safe), before);
+
+    NSMutableDictionary<NSString *, UIView *> *parts = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"_close", @"_clock", @"_head", @"_add", @"_refuse", @"_more", @"_previous", @"_play", @"_next",
+                            @"_scrubber", @"_lyricsButton", @"_mixerButton", @"_route", @"_queue", @"_stage"]) {
+        UIView *part = [screen valueForKey:key];
+        if (part && !part.hidden) parts[key] = part;
+    }
+    for (UIButton *action in [screen valueForKey:@"_actions"]) parts[[NSString stringWithFormat:@"action %ld", (long)action.tag]] = action;
+    SGRLandscapeCover *cover = [screen valueForKey:@"_cover"];
+    if (cover.framed) {
+        parts[@"_cover"] = cover;
+        HARNESS_CHECK(cover.bounds.size.width == cover.bounds.size.height && cover.bounds.size.width + titleBar >= 140);
+    }
+    NSArray<NSString *> *keys = parts.allKeys;
+    CGRect route = [[screen valueForKey:@"_routeName"] frame];
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        UIView *part = parts[keys[i]];
+        CGRect frame = [part convertRect:part.bounds toView:view];
+        if ([part isKindOfClass:UIControl.class]) {
+            CGRect glyph = CGRectInset(frame, 12, 12);
+            if (part.alpha != 1 || frame.size.width < 44 || frame.size.height < 44 || !CGRectContainsRect(safe, glyph) ||
+                (part != parts[@"_scrubber"] && CGRectIntersectsRect(route, glyph)))
+                HARNESS_FAIL(@"%@: %@ at %@, the route's name at %@", name, keys[i], NSStringFromCGRect(frame), NSStringFromCGRect(route));
+        }
+        for (NSUInteger j = i + 1; j < keys.count; j++) {
+            UIView *other = parts[keys[j]];
+            CGRect second = [other convertRect:other.bounds toView:view];
+            if (CGRectIntersectsRect(frame, second))
+                HARNESS_FAIL(@"%@: %@ %@ over %@ %@", name, keys[i], NSStringFromCGRect(frame), keys[j], NSStringFromCGRect(second));
+        }
+    }
+    HARNESS_CHECK(CGRectGetWidth([parts[@"_head"] frame]) >= 120 && CGRectContainsRect(safe, route) && CGRectGetWidth(route) >= 70);
+    HARNESS_CHECK(!CGRectIntersectsRect(route, parts[@"_lyricsButton"].frame) && !CGRectIntersectsRect(route, stage.frame));
+    SGRChorusButton *chorus = [screen valueForKey:@"_chorus"];
+    HARNESS_CHECK(chorus.hidden == !parts[@"_scrubber"]);
+    if (!chorus.hidden) {
+        UIEdgeInsets reach = chorus.reach;
+        CGRect target = UIEdgeInsetsInsetRect(chorus.frame, UIEdgeInsetsMake(-reach.top, -reach.left, -reach.bottom, -reach.right));
+        for (NSString *key in keys)
+            if (![key isEqual:@"_scrubber"]) HARNESS_CHECK(!CGRectIntersectsRect(target, [parts[key] convertRect:parts[key].bounds toView:view]));
+    }
+    // On a bare picture the row stands on a shade; Cinema has its scrim and a framed cover stands over the row.
+    UIView *shade = [screen valueForKey:@"_footShade"];
+    HARNESS_CHECK((shade.layer.backgroundColor != NULL) == fill);
+    if (fill) HARNESS_CHECK(CGRectContainsRect(shade.frame, CGRectUnion(route, parts[@"_queue"].frame)));
+
+    NSArray<NSNumber *> *sung = sungLines(screen);
+    CGRect lines = stage.frame;
+    HARNESS_CHECK(fabs(sung[SGRLyricsAnchorCenter].doubleValue + [UIFont systemFontOfSize:30].lineHeight / 2 - CGRectGetMidY(lines)) < 0.5);
+    HARNESS_CHECK(sung[SGRLyricsAnchorTop].doubleValue > CGRectGetMinY(lines));
+    [screen rest];
+    [view layoutIfNeeded];
+    HARNESS_CHECK([[screen valueForKey:@"alone"] boolValue] && !shade.alpha);
+    checkSungLines(screen, [name stringByAppendingString:@", resting"], sung);
+    HARNESS_CHECK(cinema ? CGRectEqualToRect(stage.frame, lines) : CGRectGetMaxY(stage.frame) == CGRectGetMaxY(lines));
+    [screen wake];
+    [view layoutIfNeeded];
+    HARNESS_CHECK(shade.alpha == 1 && CGRectEqualToRect(stage.frame, lines));
+    checkSungLines(screen, [name stringByAppendingString:@", awake again"], sung);
+}
+
+// Open lyrics have their column to themselves, on every phone and with every choice of buttons.
+static void checkLyricsLayouts(SGRLandscapeLyricsController *screen) {
+    // The lines' height with the footer and the title still in their column.
+    const struct { CGFloat width, height, side, bottom, before; } phones[] = {
+        {667, 375, 0, 0, 209}, {812, 375, 44, 21, 209}, {844, 390, 47, 21, 218}, {926, 428, 47, 21, 242},
+    };
+    const struct { NSString *name; SGRLandscapeArtworkStyle style; BOOL cinema, right; } layouts[] = {
+        {@"cinema", SGRLandscapeArtworkFill, YES, NO},
+        {@"fill", SGRLandscapeArtworkFill, NO, NO}, {@"fill right", SGRLandscapeArtworkFill, NO, YES},
+        {@"card", SGRLandscapeArtworkCentred, NO, NO}, {@"card right", SGRLandscapeArtworkCentred, NO, YES},
+    };
+    UIView *view = screen.view, *mixer = [screen valueForKey:@"_mixerButton"];
+    HARNESS_CHECK(mixer);
+    NSUInteger checked = 0;
+    for (size_t p = 0; p < sizeof phones / sizeof *phones; p++) for (size_t l = 0; l < sizeof layouts / sizeof *layouts; l++) {
+        screen.additionalSafeAreaInsets = UIEdgeInsetsMake(0, phones[p].side, phones[p].bottom, phones[p].side);
+        view.bounds = CGRectMake(0, 0, phones[p].width, phones[p].height);
+        for (int choice = 0; choice < 12; choice++) {
+            NSInteger chosen = choice / 4;
+            BOOL progress = choice & 1, sing = choice & 2, clock = chosen != 1;
+            [NSUserDefaults.standardUserDefaults setVolatileDomain:@{
+                SGRKeyPlayerLandscape:@YES, SGRKeyLyricsLandscape:@NO, SGRKeyPlayerChorusButton:@YES,
+                SGRKeyLandscapeProgress:@(progress), SGRKeyLandscapeClock:@(clock),
+                SGRKeyLandscapeButton1:@(chosen > 0 ? SGRLandscapeRepeat : SGRLandscapeNone),
+                SGRKeyLandscapeButton2:@(chosen > 1 ? SGRLandscapeShuffle : SGRLandscapeNone),
+                SGRKeyLandscapeArtworkStyle:@(layouts[l].style), SGRKeyLandscapeCinema:@(layouts[l].cinema),
+                SGRKeyLandscapeRight:@(layouts[l].right)
+            } forName:NSArgumentDomain];
+            post(NSUserDefaultsDidChangeNotification);
+            if (!checked) {
+                post(SGRKeyPlayerHideLyricsRotate);
+                SGTitleHarnessState(@"spotify:track:chorus", @"A title far too long for the room beside its buttons", @"Artist", NO);
+                SGRChorusRead();
+            }
+            [screen setValue:sing ? mixer : nil forKey:@"_mixerButton"];
+            mixer.hidden = !sing;
+            NSString *name = [NSString stringWithFormat:@"%@ %gx%g progress %d clock %d sing %d buttons %ld", layouts[l].name,
+                              phones[p].width, phones[p].height, progress, clock, sing, (long)chosen];
+            checkLyricsLayout(screen, name, phones[p].before, layouts[l].cinema, layouts[l].style == SGRLandscapeArtworkFill && !layouts[l].cinema);
+            checked++;
+        }
+        // The mixer stands in for the lines.
+        [screen setMixerOpen:YES];
+        checkLyricsRow(screen);
+        UIView *stage = [screen valueForKey:@"_stage"], *host = [screen valueForKey:@"_mixerHost"];
+        HARNESS_CHECK(host.alpha == 1 && !stage.alpha && CGRectEqualToRect(host.frame, CGRectInset(stage.frame, SGRPlayerSideMargin, 0)));
+        [screen setMixerOpen:NO];
+        HARNESS_CHECK(!host.alpha && stage.alpha == 1);
+    }
+    [screen setValue:mixer forKey:@"_mixerButton"];
+    mixer.hidden = NO;
+    SGTitleHarnessState(@"spotify:track:A", @"Song", @"Artist", NO);
+    SGRChorusRead();
+    printf("PASS %lu landscape lyrics layouts: height, no overlap, still sung line, mixer\n", (unsigned long)checked);
 }
 
 static void hideRotationButton(BOOL hidden) {
@@ -315,6 +744,12 @@ static void checkLyricHit(UIWindowScene *scene) {
     UIView *line = [screen valueForKey:@"_line"];
     SGRPlayerScrubber *bar = [screen valueForKey:@"_scrubber"];
     SGRGlyphButton *button = [screen valueForKey:@"_lyricsButton"];
+    NSTimer *progress = [screen valueForKey:@"_progress"];
+    HARNESS_CHECK(progress.valid && [line.accessibilityLabel isEqual:@"Verse"]);
+    [screen setMixerOpen:YES];
+    HARNESS_CHECK(!progress.valid && !line.accessibilityLabel);
+    [screen setMixerOpen:NO];
+    HARNESS_CHECK([[screen valueForKey:@"_progress"] isValid]);
     for (int pass = 0; pass < 2; pass++) {
         [view layoutIfNeeded];
         HARNESS_CHECK([line.accessibilityLabel isEqual:@"Verse"] && !bar.hidden);
@@ -332,8 +767,14 @@ static void checkLyricHit(UIWindowScene *scene) {
         HARNESS_CHECK(CGRectGetMinX(close.frame) >= view.safeAreaInsets.left &&
                       CGRectGetMaxX(close.frame) <= CGRectGetMinX(clock.frame) &&
                       CGRectGetMaxY(clock.frame) < CGRectGetMinY(bar.frame));
+        checkLyricsRow(screen);
+        if (pass == 1) {
+            checkLyricsTransport(screen);
+            checkLyricsLayouts(screen);
+        }
         button.onTap();
         HARNESS_CHECK(!SGRPlayerLyricsOpen());
+        HARNESS_CHECK([[shaderViews objectForKey:@20] isDescendantOfView:[screen valueForKey:@"_controls"]]);
     }
     SGRPlayerShowLandscape(NO);
     hideRotationButton(NO);
@@ -372,7 +813,7 @@ static void checkDetails(UIWindowScene *scene) {
     HARNESS_CHECK(stage.superview && !SGRPlayerLyricsOpen() && app.idleTimerDisabled);
     [screen.view layoutIfNeeded];
     UIView *group = [screen valueForKey:@"_controls"];
-    HARNESS_CHECK(!group.alpha && [[shaderViews objectForKey:@20] isDescendantOfView:group]);
+    HARNESS_CHECK(!group.alpha && ![[shaderViews objectForKey:@20] isDescendantOfView:group]);
     SGTitleHarnessLoading = YES;
     SGRPlayerLandscapeLinesChanged();
     HARNESS_CHECK(!stage.alpha);
@@ -386,6 +827,17 @@ static void checkDetails(UIWindowScene *scene) {
     NSTimer *wall = [screen valueForKey:@"_clockTimer"], *tick = [screen valueForKey:@"_progress"];
     UILabel *elapsed = [progress valueForKey:@"_played"], *remaining = [progress valueForKey:@"_left"];
     HARNESS_CHECK(!clock.hidden && clock.text.length && wall.valid && tick.valid && !progress.hidden && [elapsed.text isEqual:@"0:30"]);
+    [screen setMixerOpen:YES];
+    HARNESS_CHECK(tick.valid && !stage.alpha);
+    SGTitleHarnessMissingLines = YES;
+    SGRPlayerLandscapeLinesChanged();
+    HARNESS_CHECK(!tick.valid);
+    SGTitleHarnessMissingLines = NO;
+    SGRPlayerLandscapeLinesChanged();
+    tick = [screen valueForKey:@"_progress"];
+    HARNESS_CHECK(tick.valid && !stage.alpha && [[screen valueForKeyPath:@"lyrics.renderingSuspended"] boolValue]);
+    [screen setMixerOpen:NO];
+    HARNESS_CHECK(stage.alpha && ![[screen valueForKeyPath:@"lyrics.renderingSuspended"] boolValue]);
     clock.text = nil;
     [wall fire];
     HARNESS_CHECK(clock.text.length);
@@ -734,24 +1186,28 @@ static void checkTogether(UIWindow *window, TestPlayer *player) {
     UIWindow *shown = landscape(scene);
     HARNESS_CHECK(shown && answer(shown) == UIInterfaceOrientationMaskAllButUpsideDown);
     HARNESS_CHECK(shown.rootViewController.supportedInterfaceOrientations == UIInterfaceOrientationMaskLandscape);
-    [[shown.rootViewController valueForKey:@"close"] sendActionsForControlEvents:UIControlEventTouchUpInside];
-    post(UIDeviceOrientationDidChangeNotification);
-    HARNESS_CHECK(!landscape(scene) && root.supportedInterfaceOrientations == UIInterfaceOrientationMaskPortrait);
-    SGRPlayerRotateLyrics();
-    HARNESS_CHECK(landscape(scene));
-    [root viewWillTransitionToSize:CGSizeMake(390, 844) withTransitionCoordinator:nil];
-    list.contentOffset = CGPointZero;
-    playerOpen = NO;
-    post(SGPlayerTransitionNotification);
-    post(SGPlayerTransitionEndedNotification);
-    HarnessWhen(@"sideways close restores the page", ^BOOL {
-        return !landscape(scene) && window.isKeyWindow && list.contentOffset.y == 345;
-    }, ^{
-        HARNESS_CHECK(root.supportedInterfaceOrientations == UIInterfaceOrientationMaskAllButUpsideDown);
-        puts("PASS app and player share orientation and restore the page");
-        exit(0);
+    checkNativeButtons(window, ^{
+        [[shown.rootViewController valueForKey:@"close"] sendActionsForControlEvents:UIControlEventTouchUpInside];
+        post(UIDeviceOrientationDidChangeNotification);
+        HARNESS_CHECK(!landscape(scene) && root.supportedInterfaceOrientations == UIInterfaceOrientationMaskPortrait);
+        SGRPlayerRotateLyrics();
+        HARNESS_CHECK(landscape(scene));
+        [root viewWillTransitionToSize:CGSizeMake(390, 844) withTransitionCoordinator:nil];
+        list.contentOffset = CGPointZero;
+        playerOpen = NO;
+        post(SGPlayerTransitionNotification);
+        post(SGPlayerTransitionEndedNotification);
+        HarnessWhen(@"sideways close restores the page", ^BOOL {
+            return !landscape(scene) && window.isKeyWindow && list.contentOffset.y == 345;
+        }, ^{
+            HARNESS_CHECK(root.supportedInterfaceOrientations == UIInterfaceOrientationMaskAllButUpsideDown);
+            puts("PASS app and player share orientation and restore the page");
+            exit(0);
+        });
     });
 }
+
+static void checkPhone(UIWindow *window, TestPlayer *player);
 
 void checkLandscapeLifecycle(UIWindowScene *scene) {
     static UIWindow *window;
@@ -783,13 +1239,34 @@ void checkLandscapeLifecycle(UIWindowScene *scene) {
         SGRPlayerRotateLyrics();
         SGRPlayerShowLandscape(YES);
         HARNESS_CHECK(subscriptions == 1 && !landscape(scene));
-        window.bounds = CGRectMake(0, 0, 1133, 744);
         SGTitleHarnessState(@"spotify:track:A", @"Song", @"Artist", NO);
-        SGTitleHarnessLyricsClosed = NO;
-        SGRPlayerLandscapeLinesChanged();
+        window.bounds = CGRectMake(0, 0, 744, 1133);
+        player.view.frame = window.bounds;
+        SGRPlayerToggleLyrics();
+        HARNESS_CHECK(SGRPlayerLyricsOpen() && !landscape(scene));
+        window.bounds = CGRectMake(0, 0, 390, 744);
+        player.view.frame = window.bounds;
+        [player viewDidLayoutSubviews];
+        HARNESS_CHECK(!landscape(scene));
+        SGRPlayerToggleLyrics();
+
+        window.bounds = CGRectMake(0, 0, 1133, 744);
+        CGRect panel = CGRectMake(781, 24, 352, 720);
+        player.view.frame = panel;
+        SGRPlayerToggleLyrics();
+        [player viewDidLayoutSubviews];
+        HARNESS_CHECK(SGRPlayerLyricsOpen() && !landscape(scene) && window.isKeyWindow);
+        SGTitleHarnessTwoColumns = YES;
+        player.view.frame = window.bounds;
+        [player viewDidLayoutSubviews];
+        HARNESS_CHECK(!landscape(scene));
+        SGTitleHarnessTwoColumns = NO;
+        [player viewDidLayoutSubviews];
         UIWindow *wide = landscape(scene);
         HARNESS_CHECK(wide && subscriptions == 1 && !refuseLandscape);
         SGRLandscapeLyricsController *screen = (id)wide.rootViewController;
+        HARNESS_CHECK(!screen.prefersStatusBarHidden);
+        screen.additionalSafeAreaInsets = UIEdgeInsetsMake(24, 0, 0, 0);
         screen.view.traitOverrides.displayScale = 2;
         screen.view.bounds = window.bounds;
         [screen.view setNeedsLayout];
@@ -799,14 +1276,37 @@ void checkLandscapeLifecycle(UIWindowScene *scene) {
         SGRLandscapeCover *cover = [screen valueForKey:@"_cover"];
         SGRPlayerScrubber *bar = [screen valueForKey:@"_scrubber"];
         HARNESS_CHECK(stage.window && stage.alpha && controls.alpha && !bar.hidden && cover.framed);
-        UIView *close = [screen valueForKey:@"_close"];
+        UIButton *close = [screen valueForKey:@"_close"];
         HARNESS_CHECK(close && !close.hidden && close.alpha == 1);
+        CGFloat top = screen.view.safeAreaInsets.top;
+        HARNESS_CHECK(top >= 24 && CGRectGetMinY(close.frame) >= top && CGRectGetMinY(stage.frame) >= top);
         hideRotationButton(NO);
+        HARNESS_CHECK(CGRectGetMaxX(cover.frame) < CGRectGetMinX(stage.frame));
+        HARNESS_CHECK(CGRectGetMaxY(cover.frame) <= CGRectGetMinY(bar.frame));
+        HARNESS_CHECK(!CGRectIntersectsRect(close.frame, cover.frame));
+        screen.view.bounds = CGRectMake(0, 0, 800, 708);
+        [screen.view setNeedsLayout];
+        [screen.view layoutIfNeeded];
+        HARNESS_CHECK(cover.framed && !CGRectIsEmpty(cover.frame) && !close.hidden);
+        HARNESS_CHECK(screen.view.safeAreaInsets.top >= 24 && CGRectGetMinY(close.frame) >= screen.view.safeAreaInsets.top);
+        HARNESS_CHECK(!CGRectIntersectsRect(close.frame, cover.frame));
         HARNESS_CHECK(CGRectGetMaxX(cover.frame) < CGRectGetMinX(stage.frame));
         HARNESS_CHECK(CGRectGetMaxY(cover.frame) <= CGRectGetMinY(bar.frame));
         [screen rest];
         HARNESS_CHECK(controls.alpha && ![screen valueForKey:@"_rest"]);
-        SGRGlyphButton *button = [screen valueForKey:@"_lyricsButton"];
+        [close sendActionsForControlEvents:UIControlEventTouchUpInside];
+        [player viewDidLayoutSubviews];
+        HARNESS_CHECK(!landscape(scene) && SGRPlayerLyricsOpen() && !screen.prefersStatusBarHidden);
+        SGRPlayerToggleLyrics();
+        SGRPlayerToggleLyrics();
+        HARNESS_CHECK(landscape(scene));
+        player.view.frame = panel;
+        [player viewDidLayoutSubviews];
+        HARNESS_CHECK(!landscape(scene) && SGRPlayerLyricsOpen());
+        player.view.frame = window.bounds;
+        [player viewDidLayoutSubviews];
+        SGRGlyphButton *button = [landscape(scene).rootViewController valueForKey:@"_lyricsButton"];
+        HARNESS_CHECK(button.onTap);
         button.onTap();
         HARNESS_CHECK(!SGRPlayerLyricsOpen() && !landscape(scene) && subscriptions == 1);
         checkPadDismissal(scene, player);
@@ -814,9 +1314,16 @@ void checkLandscapeLifecycle(UIWindowScene *scene) {
     }
     settings(YES, NO);
     HARNESS_CHECK(subscriptions == 2 && landscape(scene));
+    HARNESS_CHECK(landscape(scene).rootViewController.prefersStatusBarHidden);
     HARNESS_CHECK(answer(landscape(scene)) == UIInterfaceOrientationMaskLandscape);
     HARNESS_CHECK(answer(window) == UIInterfaceOrientationMaskPortrait);
     puts("PASS player-only orientation leaves the app upright");
+    checkNativeButtons(window, ^{ checkPhone(window, player); });
+}
+
+static void checkPhone(UIWindow *window, TestPlayer *player) {
+    UIWindowScene *scene = window.windowScene;
+    LandscapeDevice *device = LandscapeDevice.currentDevice;
     settings(YES, YES);
     settings(NO, YES);
     checkDetails(scene);
@@ -880,7 +1387,6 @@ void checkLandscapeLifecycle(UIWindowScene *scene) {
         device.orientation = UIDeviceOrientationPortrait;
         post(UIApplicationDidBecomeActiveNotification);
         HARNESS_CHECK(!landscape(scene) && subscriptions == 1);
-        checkManual(window);
-        checkGeometry(window, player);
+        checkManual(window, ^{ checkGeometry(window, player); });
     });
 }

@@ -16,6 +16,18 @@ static DJHarnessApp *djApp;
 @implementation UIApplication (DJFixture)
 + (id)djFixtureApplication { return djApp; }
 @end
+@interface EditKeeper : NSObject
+@property NSArray *songs;
+@property NSString *revision;
+@end
+@implementation EditKeeper
+- (void)listenerSet:(NSArray *)songs revision:(NSString *)revision {
+    self.songs = songs;
+    self.revision = revision;
+}
+@end
+static EditKeeper *sKeeper;
+static BOOL sWriting;
 #define CACurrentMediaTime fixtureNow
 #define SGPlayerPlaybackIsRemote() remotePlayback
 #define sharedApplication djFixtureApplication
@@ -25,9 +37,9 @@ static DJHarnessApp *djApp;
 #undef CACurrentMediaTime
 #import "Shared/Player/DJArtworkIdentity.h"
 
-static BOOL requestMode, redesigned;
+static BOOL requestMode, redesigned, hidePick;
 static NSUInteger notices, muteToken, activeMute;
-BOOL SGEnabled(NSString *key) { return YES; }
+BOOL SGEnabled(NSString *key) { return !hidePick || ![key isEqual:SGKeyDJQueuePickButton]; }
 NSInteger SGInt(NSString *key, NSInteger fallback) { return requestMode ? 1 : fallback; }
 BOOL SGRedesignedUI(void) { return redesigned; }
 SGPaneKind SGGlassPaneKind(void) { return SGPaneSystem; }
@@ -37,7 +49,6 @@ BOOL SGRHomeLook(void) { return NO; }
 CGFloat SGRHomeTileRadius = 14;
 const CGFloat SGRRadiusCover = 8;
 NSString *SGL(NSString *key, NSString *english) { return @"한국어"; }
-void SGRequireClasses(NSArray *names) {}
 AudioUnit SGPlayerMusicOutput(void) { return localOutput ? (AudioUnit)1 : NULL; }
 BOOL SGPlayerSpeedAllowed(void) { return localOutput; }
 uint64_t SGPlayerArmDJMute(NSTimeInterval seconds) { HARNESS_CHECK(localOutput && !remotePlayback); return activeMute = ++muteToken; }
@@ -225,9 +236,13 @@ static void platformChecks(void) {
 @interface ESPContextPlayerClientImpl : NSObject
 @property id token;
 - (id)getState:(ESPGetStateRequest *)request onResponse:(void (^)(ESPGetStateRequest *))response;
+- (id)setQueue:(id)request onResponse:(void (^)(id))response;
 @end
 @implementation ESPContextPlayerClientImpl
 - (id)getState:(ESPGetStateRequest *)request onResponse:(void (^)(ESPGetStateRequest *))response {
+    response(request); self.token = [NSObject new]; return self.token;
+}
+- (id)setQueue:(id)request onResponse:(void (^)(id))response {
     response(request); self.token = [NSObject new]; return self.token;
 }
 @end
@@ -1131,6 +1146,20 @@ static void pausedTransitions(BOOL advance) {
     reportCurrent(fresh,@[]); HARNESS_CHECK(source.pauses == 1);
     queue.nextTracks = @[song(@"qmanual",@"spotify:track:manual")]; (void)rows();
     SGDJQueueNextSetTapped(); HARNESS_CHECK(notices == 1 && source.jumps == 3);
+    queue.nextTracks = @[]; (void)rows();
+    NSDictionary *currentIDs = @{@"page_instance_id":@"other", @"interaction_id":@"first"};
+    SPTPlayerTrack *last = song(@"last",@"spotify:track:last"), *next = song(@"next",@"spotify:track:next");
+    [fresh setValue:currentIDs forKey:@"metadata"];
+    [last setValue:currentIDs forKey:@"metadata"];
+    [next setValue:advance ? @{@"page_instance_id":@"other", @"interaction_id":@"second"} :
+                             @{@"page_instance_id":@"new", @"interaction_id":@"first"} forKey:@"metadata"];
+    reportCurrent(fresh,@[last,next]);
+    SGDJQueueNextSetTapped();
+    HARNESS_CHECK(source.jumpTarget == last);
+    reportCurrent(last,@[next]);
+    HARNESS_CHECK(source.jumpTarget == next && sPickingSegment);
+    reportCurrent(next,@[]);
+    HARNESS_CHECK(!sPickingSegment);
 }
 static void ordinaryDelivery(NSArray *tracks);
 static void forwardCopies(void) {
@@ -1400,6 +1429,8 @@ static void projectedSwipeWithoutControllerCallback(void) {
     SGDJQueuePan *modern = nil;
     for (UIGestureRecognizer *gesture in table.gestureRecognizers)
         if ([gesture isKindOfClass:SGDJQueuePan.class]) modern = (id)gesture;
+    SEL ownerGetter = NSSelectorFromString(@"owner");
+    HARNESS_CHECK(class_getInstanceMethod(modern.class,ownerGetter) == class_getInstanceMethod(UIPanGestureRecognizer.class,ownerGetter));
     DJPan *pan = [DJPan new];
     [table addGestureRecognizer:pan];
     HARNESS_CHECK([modern.delegate gestureRecognizerShouldBegin:pan]);
@@ -1695,6 +1726,25 @@ static void editChecks(void) {
     ESPGetStateRequest *subscription = [ESPGetStateRequest new];
     subscription.nextTracksCap = [ESPOptionalInt64 new]; subscription.prevTracksCap = [ESPOptionalInt64 new];
     ESPContextPlayerClientImpl *client = [ESPContextPlayerClientImpl new];
+    installQueueEdits();
+    NSDictionary *request = @{@"queueRevision":@42, @"nextTracksArray":@[
+        @{@"contextTrack":@{@"uri":@"spotify:track:b", @"uid":@"b"}},
+        @{@"contextTrack":@{@"uri":@"spotify:track:a", @"uid":@"a"}}]};
+    for (BOOL own = NO; ; own = YES) {
+        sKeeper = [EditKeeper new];
+        sWriting = own;
+        id lifetime = [client setQueue:request onResponse:^(id sent) { HARNESS_CHECK(sent == request); }];
+        sWriting = NO;
+        HARNESS_CHECK(lifetime && lifetime == client.token);
+        drain();
+        if (own) {
+            HARNESS_CHECK(!sKeeper.songs && !sKeeper.revision);
+            break;
+        }
+        HARNESS_CHECK(([sKeeper.songs isEqual:@[@[@"spotify:track:b", @"b"], @[@"spotify:track:a", @"a"]]] &&
+                       [sKeeper.revision isEqual:@"42"]));
+    }
+    sKeeper = nil;
     for (BOOL explicit = NO; ; explicit = YES) {
         subscription.contextURI = explicit ? @"spotify:album:ordinary" : nil;
         subscription.nextTracksCap.value = 3; subscription.prevTracksCap.value = 2;
@@ -1823,6 +1873,16 @@ static void editChecks(void) {
     }
 }
 
+@interface DJEditProbe : UIView
+@property(nonatomic) BOOL forbidLookup;
+@end
+@implementation DJEditProbe
+- (NSString *)accessibilityIdentifier {
+    HARNESS_CHECK(!self.forbidLookup);
+    return super.accessibilityIdentifier;
+}
+@end
+
 static void lockedPickChecks(void) {
     djApp = [DJHarnessApp new];
     for (int look = 0; look < 2; look++) {
@@ -1833,13 +1893,19 @@ static void lockedPickChecks(void) {
         _TtC14Queue_ViewImpl19QueueViewController *controller = [_TtC14Queue_ViewImpl19QueueViewController new];
         UIView *page = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 420, 150)];
         controller.view = page;
-        UIView *edit = [[UIView alloc] initWithFrame:CGRectMake(360, 45, 52, 32)];
+        DJEditProbe *edit = [[DJEditProbe alloc] initWithFrame:CGRectMake(360, 45, 52, 32)];
         edit.accessibilityIdentifier = @"queue-edit-button";
         [page addSubview:edit];
         [controller viewDidAppear:NO];
         [controller viewDidLayoutSubviews];
         UIButton *button = (id)page.subviews.lastObject;
         HARNESS_CHECK(button.enabled && button.alpha == 1 && !sButtonNeedsDraw);
+
+        hidePick = edit.forbidLookup = YES;
+        [controller viewDidLayoutSubviews];
+        HARNESS_CHECK(!button.alpha && !button.userInteractionEnabled);
+        hidePick = edit.forbidLookup = NO;
+        [controller viewDidLayoutSubviews];
 
         NSUInteger before = source.prompts;
         [button sendActionsForControlEvents:UIControlEventTouchUpInside];
@@ -1870,7 +1936,9 @@ static void lockedPickChecks(void) {
         send(snapshot(@"spotify:album:outside"));
         HARNESS_CHECK(!sDJActive && button.alpha == 1 && button.userInteractionEnabled && sButtonNeedsDraw);
         djApp.applicationState = UIApplicationStateActive;
+        edit.forbidLookup = YES;
         [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+        edit.forbidLookup = NO;
         HARNESS_CHECK(!button.alpha && !button.userInteractionEnabled && !sButtonNeedsDraw);
         [controller viewDidDisappear:NO];
     }

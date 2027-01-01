@@ -1,6 +1,8 @@
 #import "SGSpotifyMetadata.h"
 
 static const uint64_t SGSpotifyTrackV4 = 10;
+static const uint64_t SGSpotifyCreatorArtistFacts = 255;
+static NSString *const SGSpotifyNoMatchingEntries = @"no matching provider entries";
 
 static inline NSArray<SGPBField *> *SGTrackFields(NSArray<SGPBField *> *fields, uint32_t number, uint8_t wire) {
     NSMutableArray *found = [NSMutableArray array];
@@ -15,8 +17,9 @@ static inline NSArray<SGPBField *> *SGTrackMessage(NSArray<SGPBField *> *fields,
     return field ? SGPBParse(field.payload) : nil;
 }
 
-static inline NSString *SGSpotifyVisitEntityPage(NSData *reply, NSSet<NSString *> *wanted,
-        uint64_t extension, NSString *type, BOOL allowUnavailable, BOOL (^visit)(NSString *, NSArray<SGPBField *> *)) {
+static inline NSString *SGSpotifyVisitEntityStatuses(NSData *reply, NSSet<NSString *> *wanted,
+        uint64_t extension, NSString *type, BOOL allowUnavailable, void (^statusReply)(NSString *, uint64_t),
+        BOOL (^visit)(NSString *, NSArray<SGPBField *> *)) {
     enum { kReplyArrays = 2, kArrayHeader = 1, kArrayKind = 2, kArrayData = 3, kArrayStatus = 1 };
     enum { kDataHeader = 1, kDataURI = 2, kDataAny = 3, kDataStatus = 1, kAnyType = 1, kAnyValue = 2 };
     NSArray *root = SGPBParse(reply);
@@ -27,11 +30,12 @@ static inline NSString *SGSpotifyVisitEntityPage(NSData *reply, NSSet<NSString *
         NSArray<SGPBField *> *array = SGPBParse(arrayField.payload);
         if (!array.count) { failure = @"empty or malformed provider array"; continue; }
         SGPBField *kind = SGTrackFields(array, kArrayKind, 0).firstObject;
-        if (kind && kind.varint != extension) continue;
+        if ((kind || extension == SGSpotifyCreatorArtistFacts) && kind.varint != extension) continue;
         NSArray *header = SGTrackMessage(array, kArrayHeader);
         if (SGPBFirst(array, kArrayHeader) && !header) { failure = @"malformed provider header"; continue; }
         SGPBField *status = SGTrackFields(header, kArrayStatus, 0).firstObject;
         if (status && status.varint != 200) {
+            if (statusReply) statusReply(nil, status.varint);
             failure = [NSString stringWithFormat:@"provider status=%llu", (unsigned long long)status.varint];
             continue;
         }
@@ -45,13 +49,17 @@ static inline NSString *SGSpotifyVisitEntityPage(NSData *reply, NSSet<NSString *
             answered = YES;
             uint64_t code = SGTrackFields(SGTrackMessage(data, kDataHeader), kDataStatus, 0).firstObject.varint;
             if (code != 200) {
+                if (statusReply) statusReply(uri, code);
                 if (allowUnavailable && code) continue;
                 failure = [NSString stringWithFormat:@"entity status=%llu", (unsigned long long)code];
                 continue;
             }
             NSArray<SGPBField *> *any = SGTrackMessage(data, kDataAny);
-            if (![SGPBText(SGTrackFields(any, kAnyType, 2).firstObject) isEqualToString:
-                    [@"type.googleapis.com/spotify.metadata." stringByAppendingString:type]]) {
+            NSString *name = SGPBText(SGTrackFields(any, kAnyType, 2).firstObject);
+            BOOL matches = extension == SGSpotifyCreatorArtistFacts
+                ? [name hasPrefix:@"type.googleapis.com/spotify."] && [name hasSuffix:[@"." stringByAppendingString:type]]
+                : [name isEqualToString:[@"type.googleapis.com/spotify.metadata." stringByAppendingString:type]];
+            if (!matches) {
                 failure = [NSString stringWithFormat:@"non-%@ payload", type];
                 continue;
             }
@@ -60,7 +68,12 @@ static inline NSString *SGSpotifyVisitEntityPage(NSData *reply, NSSet<NSString *
             else if (visit(uri, entity)) return failure;
         }
     }
-    return failure ?: (answered ? nil : @"no matching provider entries");
+    return failure ?: (answered ? nil : SGSpotifyNoMatchingEntries);
+}
+
+static inline NSString *SGSpotifyVisitEntityPage(NSData *reply, NSSet<NSString *> *wanted,
+        uint64_t extension, NSString *type, BOOL allowUnavailable, BOOL (^visit)(NSString *, NSArray<SGPBField *> *)) {
+    return SGSpotifyVisitEntityStatuses(reply, wanted, extension, type, allowUnavailable, nil, visit);
 }
 
 static inline NSString *SGSpotifyVisitEntities(NSData *reply, NSSet<NSString *> *wanted,

@@ -99,7 +99,8 @@ static void checkMicFade(SGRKaraokeView *lyrics) {
     SGModRow *row = SGRLyricsBehindMicRow();
     SGSetEnabled(row.key, YES);
     row.changed(YES);
-    HARNESS_CHECK(fade.locations.count == 5 && [fade.locations[2] doubleValue] == .9 && [fade.locations[3] doubleValue] == 1);
+    CGFloat opaqueEnd = lyrics.landscapePlayerColumn ? 1 - MIN(.1, 12 / height) : .9;
+    HARNESS_CHECK(fade.locations.count == 5 && [fade.locations[2] doubleValue] == opaqueEnd && [fade.locations[3] doubleValue] == 1);
     CGFloat end = scroll.contentSize.height - scroll.bounds.size.height + scroll.contentInset.bottom;
     HARNESS_CHECK(CGRectGetMaxY(credit.frame) - end < CGRectGetMinY(mic.frame));
     credit.frame = frame;
@@ -250,6 +251,20 @@ static void checkQueueColumnCover(UIView *overlay, UIView *host) {
                 UITableView *list = (id)SGRFindByIdentifier(stage, @"retrine.queue", NULL);
                 HARNESS_CHECK(list && list.window && list.bounds.size.height > 100);
                 HARNESS_CHECK([list numberOfSections] > 0);
+                [list layoutIfNeeded];
+                UIView *field = SGRFindByIdentifier(list, @"retrine.queue.search", NULL);
+                UIView *jump = SGRFindByIdentifier(list, @"retrine.queue.jump", NULL);
+                UITableViewCell *card = list.visibleCells.lastObject;
+                HARNESS_CHECK(card && field && !field.superview.hidden && jump);
+                CGRect row = [card convertRect:card.bounds toView:list];
+                CGRect strip = [field.superview convertRect:field.superview.bounds toView:list];
+                CGRect controlsSpan = [field convertRect:field.bounds toView:list];
+                if (!jump.hidden) controlsSpan = CGRectUnion(controlsSpan, [jump convertRect:jump.bounds toView:list]);
+                HARNESS_CHECK(row.size.width > 0 && row.size.width < list.bounds.size.width);
+                HARNESS_CHECK(fabs(CGRectGetMinX(strip) - CGRectGetMinX(row)) < 1 &&
+                              fabs(CGRectGetMaxX(strip) - CGRectGetMaxX(row)) < 1);
+                HARNESS_CHECK(fabs(CGRectGetMinX(controlsSpan) - CGRectGetMinX(row)) < 1 &&
+                              fabs(CGRectGetMaxX(controlsSpan) - CGRectGetMaxX(row)) < 1);
                 if (getenv("HARNESS_NO_LYRICS")) checkQueueColumnCover(overlay, self->_host);
                 SGRPlayerToggleLyrics();
                 HARNESS_CHECK(getenv("HARNESS_NO_LYRICS") ? SGRPlayerQueueSideShown() : SGRPlayerLyricsOpen());

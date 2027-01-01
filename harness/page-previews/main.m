@@ -563,7 +563,41 @@ static SGModRow *setting(UIViewController *page, NSString *key) {
     return nil;
 }
 
+static void runNeutralTrack(void) {
+    reset();
+    SGModRow *row = setting(SGRAlbumSettingsPage(), SGRKeyAlbumNeutralPlayingTrack);
+    HARNESS_CHECK(!row.defaultOn && row.appliesAtOnce);
+    __block BOOL told = NO;
+    id observer = [NSNotificationCenter.defaultCenter addObserverForName:@"SGRAlbumNeutralPlayingTrackDidChange" object:nil queue:nil
+                                                              usingBlock:^(NSNotification *note) { told = YES; }];
+    row.changed(YES);
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+    HARNESS_CHECK(told);
+
+    SGRPagePreview *card = show(^UIViewController *{ return SGRAlbumSettingsPage(); });
+    UIView *band = identified(card, @"retrine.preview.tracks.playingBand"), *part = band.superview;
+    // Behind the first track's number, title, artist, plays, ⋯ and hairline.
+    HARNESS_CHECK(part.subviews.firstObject == band);
+    UIView *title = part.subviews[2], *line = part.subviews[6];
+    for (NSNumber *on in @[@NO, @YES, @NO]) {
+        SGSetEnabled(SGRKeyAlbumNeutralPlayingTrack, on.boolValue);
+        settleCard(card);
+        HARNESS_CHECK(band.alpha == on.doubleValue && line.alpha == 1 - on.doubleValue);
+        HARNESS_CHECK([title.backgroundColor isEqual:UIColor.whiteColor] == on.boolValue);
+        if (on.boolValue) writePNG(card, @"album-neutral-playing");
+    }
+    HARNESS_CHECK(CGRectGetWidth(band.frame) == CGRectGetWidth(part.bounds) && CGRectContainsRect(band.frame, title.frame));
+    printf("PASS neutral playing track in the album preview\n");
+}
+
 static void runChecks(void) {
+    reset();
+    SGSetEnabled(SGRKeyHomeKeepTitle, YES);
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setBool:YES forKey:@"harness.below26"];
+    HARNESS_CHECK(!showsRow(tableOf(SGRHomeSettingsPage()), @"Title stays on scroll"));
+    [defaults removeObjectForKey:@"harness.below26"];
+    HARNESS_CHECK(SGHidden(SGRKeyHomeKeepTitle) && showsRow(tableOf(SGRHomeSettingsPage()), @"Title stays on scroll"));
     reset();
     UIViewController *home = SGRHomeSettingsPage();
     SGModRow *look = setting(home, SGRKeyHomeLook), *glass = setting(home, SGRKeyHomeShortcutGlass);
@@ -579,6 +613,16 @@ static void runChecks(void) {
     HARNESS_CHECK(!disc.needsRestart && disc.thumbnail);
     HARNESS_CHECK(setting(SGRPlaylistSettingsPage(), SGRKeyPlaylistGlassChips).needsRestart);
     UIViewController *search = SGRPagePreviewPage(@"Search", SGRSearchPreview(), SGRestartNote, SGRSearchSections());
+    NSMutableSet *keys = [NSMutableSet set];
+    for (SGModSection *section in ((SGModPage *)search).sections) {
+        for (SGModRow *row in section.rows) {
+            if (!row.key) continue;
+            HARNESS_CHECK(![keys containsObject:row.key]);
+            [keys addObject:row.key];
+        }
+    }
+    SGModRow *keyboard = setting(search, SGRKeySearchOpensKeyboard);
+    HARNESS_CHECK([((SGModPage *)search).sections.firstObject.rows containsObject:keyboard] && !keyboard.defaultOn && !keyboard.needsRestart);
     SGModRow *suggestions = setting(search, SGRKeySearchSuggestions);
     HARNESS_CHECK(!suggestions.needsRestart && suggestions.chosen && setting(search, SGRKeySearchTopCard).needsRestart);
     suggestions.chosen(SGRSearchSuggestionsRows);
@@ -618,6 +662,7 @@ static void runChecks(void) {
         HARNESS_FAIL(@"all off must leave no metadata space");
     writePNG(details, @"playlist-all-off");
     runCoverChoices();
+    runNeutralTrack();
     runPage(@"playlist", ^UIViewController *{ return SGRPlaylistSettingsPage(); },
             @"Open cover on tap and Sort and Mix",
             ^{
@@ -679,6 +724,7 @@ static void runChecks(void) {
     runReveal(@"home",^UIViewController *{ return SGRHomeSettingsPage(); }, ^{ SGSetEnabled(SGRKeyHomePreviews, YES); },
               @"Video and playlist previews");
     runReveal(@"album", ^UIViewController *{ return SGRAlbumSettingsPage(); }, ^{ SGSetEnabled(SGRKeyAlbumHideMerch, NO); }, @"Merch");
+    runReveal(@"album-recommendations", ^UIViewController *{ return SGRAlbumSettingsPage(); }, ^{ SGSetEnabled(SGRKeyAlbumRecommendations, YES); }, @"Album recommendations");
     runReveal(@"artist", ^UIViewController *{ return SGRArtistSettingsPage(); }, ^{ SGSetEnabled(SGRKeyArtistHideVideos, NO); }, @"Videos");
 
     runLooks(@"playlist", ^UIViewController *{ return SGRPlaylistSettingsPage(); });

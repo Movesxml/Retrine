@@ -8,7 +8,7 @@ rm -rf "$OUT"; mkdir -p "$OUT/AppearancePageHarness.app"
 
 SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 sh "$(dirname "$0")/../prefs/mode-source.sh" "$SRC" > "$OUT/SGUIMode.m"
-for source in Kit/SGRPlainBar Pages/ModPageBar Pages/PageAppearance Pages/BrowseViewport Pages/ChatComposerGlass Kit/SGRSheetPopups Profile/ProfilePlaylists Playlist/PlaylistAddSongs Playlist/PlaylistBar; do
+for source in Kit/SGRPlainBar Pages/ModPageBar Pages/PageAppearance Pages/BrowseViewport Pages/ChatComposerGlass Kit/SGRSheetPopups Profile/ProfilePlaylists Playlist/PlaylistAddSongs Playlist/PlaylistBar Search/SearchHeader; do
     "${THEOS:-$HOME/theos}/bin/logos.pl" -c generator=internal "$SRC/Redesigned/$source.x" > "$OUT/${source##*/}.m"
 done
 xcrun -sdk iphonesimulator clang -target $(uname -m)-apple-ios17.0-simulator -fobjc-arc -g -O0 \
@@ -17,10 +17,11 @@ xcrun -sdk iphonesimulator clang -target $(uname -m)-apple-ios17.0-simulator -fo
     "$(dirname "$0")/main.m" "$(dirname "$0")/secondary.m" "$(dirname "$0")/../scene.m" "$(dirname "$0")/../fonts/import-io.m" "$(dirname "$0")/stubs.m" \
     "$SRC"/Native/Appearance/AppearanceSettings.m "$SRC"/Redesigned/Kit/SGRAppearanceSettings.m "$SRC/Redesigned/Kit/SGRAccentSwatches.m" "$SRC"/Shared/Fonts/FontImport.m \
     "$SRC/App/SGFontPreview.m" "$SRC/Shared/TrackColors/TrackColors.m" "$SRC/Shared/TrackColors/TrackColorSettings.m" \
+    "$SRC/App/Appearance/Studio.m" "$SRC/Shared/AppIcon/AppIcon.m" "$SRC/Core/SGAccentWash.m" \
     "$SRC"/Native/Appearance/AccentHistory.m "$SRC"/Native/Appearance/AccentSheet.m \
     "$SRC"/Redesigned/Kit/SGRAccentHistory.m "$SRC"/Redesigned/Kit/SGRAccentSheet.m \
     "$SRC"/Shared/ContextMenu/MenuLayout.m "$SRC"/Shared/ContextMenu/MenuSettings.m "$SRC"/Shared/ContextMenu/MenuSection.m \
-    "$SRC"/Redesigned/Kit/SGRGlass.m "$SRC"/Redesigned/Kit/SGRChips.m "$OUT/PlaylistAddSongs.m" "$OUT/PlaylistBar.m" "$SRC"/Redesigned/Kit/SGRRestyle.m "$SRC"/Redesigned/Kit/SGRRefinements.m \
+    "$SRC"/Redesigned/Kit/SGRGlass.m "$SRC"/Redesigned/Kit/SGRChips.m "$OUT/PlaylistAddSongs.m" "$OUT/PlaylistBar.m" "$OUT/SearchHeader.m" "$SRC"/Redesigned/Kit/SGRRestyle.m "$SRC"/Redesigned/Kit/SGRRefinements.m \
     "$SRC"/Shared/Fonts/FontLibrary.m "$SRC"/Shared/Fonts/FontLibraryPage.m "$SRC"/Shared/Fonts/FontSelection.m "$SRC"/Core/SGFileHash.m \
     "$SRC"/Settings/SGPage.m "$SRC/Settings/SGRestartBar.m" "$SRC"/Settings/SGPageStyle.m "$SRC"/Settings/SGModPage.m "$SRC/Settings/SGPictureCell.m" "$SRC/Redesigned/Kit/SGRMiniatures.m" "$SRC"/Settings/SGSettingsSearch.m "$SRC"/Settings/SGSettingsIndex.m "$SRC"/Settings/SGGlowSwitch.m \
     "$SRC"/Core/SGLog.m "$SRC"/Core/SGPrefs.m "$SRC"/Core/SGLocalize.m "$SRC"/Core/SGGlass.m "$SRC"/Core/SGBackdropLuma.m "$SRC"/Core/SGViewTree.m "$SRC"/Core/SGFlagForce.m -iquote "$SRC/Core" "$OUT/SGUIMode.m" \
@@ -38,6 +39,11 @@ cat > "$OUT/AppearancePageHarness.app/Info.plist" <<'PLIST'
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>UIUserInterfaceStyle</key><string>Dark</string>
+<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+<key>UISupportedInterfaceOrientations~ipad</key><array>
+    <string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string>
+</array>
 <key>UILaunchScreen</key><dict/>
 <key>UIApplicationSceneManifest</key><dict>
   <key>UIApplicationSupportsMultipleScenes</key><false/>
@@ -50,4 +56,14 @@ cat > "$OUT/AppearancePageHarness.app/Info.plist" <<'PLIST'
 </dict>
 </dict></plist>
 PLIST
+PYTHONPATH="$SRC/../../scripts" python3 -B - "$OUT/AppearancePageHarness.app" <<'PY'
+import sys
+from pathlib import Path
+import icon_pack
+
+icons = {name: icon_pack.ROOT / (key + ".png") for key, name in icon_pack.GALLERY_IDS.items()
+         if key.startswith("Retrine")}
+icons["Spotify_Light"] = icon_pack.ROOT / "Spotify_Light.png"
+icon_pack.install(Path(sys.argv[1]), icons, replace=True, home="Retrine")
+PY
 echo "built $OUT/AppearancePageHarness.app"

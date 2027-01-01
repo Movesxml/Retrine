@@ -31,6 +31,8 @@
         style:UIBarButtonItemStylePlain target:self action:@selector(reset)];
     self.tableView.allowsSelectionDuringEditing = YES;
     _titles = @{
+        SGRMenuGoAlbum: SGL(@"player.menu.go_to_album", @"Go to Album"),
+        SGRMenuGoArtist: SGL(@"settings.localmusic.go_artist", @"Go to Artist"),
         @"save": SGL(@"player.menu.add.save", @"Save to Your Library"),
         @"hide": SGL(@"menu.hide", @"Hide song"),
         @"chapters": SGL(@"menu.chapters", @"Chapters"),
@@ -79,7 +81,7 @@
 
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section { return SGSectionHeaderHeight(); }
 
-- (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
+- (NSString *)footerFor:(NSInteger)section {
     if (!section) return SGMenuHasMore(self.layoutKey)
         ? SGL(@"menu.edit_hint", @"Tap to move an item from Main menu to More, then Hidden, then back. Drag to reorder or move between sections.")
         : SGL(@"menu.sheet_hint", @"Tap to hide or restore an item. Drag to reorder. If no items remain, the original menu is shown.");
@@ -91,6 +93,16 @@
     if ([self.layoutKey isEqual:SGKeyTrackMenuLayout])
         return SGL(@"menu.track_discover_hint", @"Open ⋯ next to a track in an album or playlist to list its options here.");
     return SGL(@"menu.spotify_discover_hint", @"Open the ⋯ menu on a song once to list individual Spotify options here.");
+}
+
+- (UIView *)tableView:(UITableView *)table viewForFooterInSection:(NSInteger)section {
+    NSString *text = [self footerFor:section];
+    return text ? SGSectionFooter(table, text) : nil;
+}
+
+- (CGFloat)tableView:(UITableView *)table heightForFooterInSection:(NSInteger)section {
+    NSString *text = [self footerFor:section];
+    return text ? SGSectionFooterHeight(table, text) : CGFLOAT_MIN;
 }
 
 - (void)configureCell:(UITableViewCell *)cell atIndexPath:(NSIndexPath *)path {

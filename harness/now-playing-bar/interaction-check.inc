@@ -187,10 +187,12 @@ void SGShownTrackArtwork(SGShownTrack *shown, void (^done)(UIImage *)) {
 
 @interface HarnessInformation : NSObject
 + (id)itemWithID:(NSString *)identifier title:(NSString *)title subtitle:(NSString *)subtitle;
++ (id)bindPlaylistIn:(UICollectionView *)list id:(NSString *)identifier title:(NSString *)title subtitle:(NSString *)subtitle;
 @end
 
 @interface HarnessPage : UICollectionView <UICollectionViewDataSource>
 @property(nonatomic, strong) id item;
+@property(nonatomic, strong) id swiftSource;
 @property(nonatomic, readonly) UICollectionViewCell *page;
 @end
 
@@ -209,13 +211,18 @@ void SGShownTrackArtwork(SGShownTrack *shown, void (^done)(UIImage *)) {
 }
 @end
 
-static HarnessPage *informationPage(UIScrollView *pager, CGFloat x, NSString *identifier, NSString *title,
-                                    NSString *artist, BOOL device) {
+static HarnessPage *informationList(UIScrollView *pager, CGFloat x) {
     UICollectionViewFlowLayout *layout = [UICollectionViewFlowLayout new];
     layout.itemSize = pager.bounds.size;
     HarnessPage *view = [[HarnessPage alloc] initWithFrame:(CGRect){{x, 0}, pager.bounds.size} collectionViewLayout:layout];
     view.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [view registerClass:UICollectionViewCell.class forCellWithReuseIdentifier:@"information"];
+    return view;
+}
+
+static HarnessPage *informationPage(UIScrollView *pager, CGFloat x, NSString *identifier, NSString *title,
+                                    NSString *artist, BOOL device) {
+    HarnessPage *view = informationList(pager, x);
     view.item = [HarnessInformation itemWithID:identifier title:title subtitle:artist];
     view.dataSource = view;
     [pager addSubview:view];
@@ -328,7 +335,31 @@ static void checkBrandTints(UIVisualEffectView *pane) {
 }
 
 static CGFloat blurOf(UIView *view) {
-    return [[view.layer.filters.firstObject valueForKey:@"inputRadius"] doubleValue];
+    id filter = view.layer.filters.firstObject ?: view.subviews.firstObject.layer.filters.firstObject;
+    return [[filter valueForKey:@"inputRadius"] doubleValue];
+}
+
+static void checkBlurredCircle(UIView *face) {
+    HARNESS_CHECK(blurOf(face) > 0 && face.window && face.alpha > 0);
+    face.traitOverrides.displayScale = 2;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 2;
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(40, 40) format:format];
+    UIImage *shot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        HARNESS_CHECK([face drawViewHierarchyInRect:CGRectMake(0, 0, 40, 40) afterScreenUpdates:YES]);
+    }];
+    BarPixel pixels[80][80] = {0};
+    CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef bitmap = CGBitmapContextCreate(pixels, 80, 80, 8, sizeof pixels[0], color,
+                                                kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGContextDrawImage(bitmap, CGRectMake(0, 0, 80, 80), shot.CGImage);
+    CGContextRelease(bitmap);
+    CGColorSpaceRelease(color);
+    HARNESS_CHECK(pixels[40][40].a > 0);
+    for (int y = 0; y < 80; y++) for (int x = 0; x < 80; x++) {
+        if (hypot(x - 39.5, y - 39.5) > 41) HARNESS_CHECK(!pixels[y][x].a);
+    }
 }
 
 static void awaitShift(UIView *view, CGFloat target) {
@@ -336,6 +367,45 @@ static void awaitShift(UIView *view, CGFloat target) {
     if (!HarnessRunUntil(^BOOL { return fabs(view.layer.presentationLayer.transform.m41 - target) < .1; }))
         HARNESS_FAIL(@"expected shift %.1f, got %.1f (opacity %.2f, blur %.2f, animations %@)", target,
             view.layer.presentationLayer.transform.m41, view.layer.presentationLayer.opacity, blurOf(view), view.layer.animationKeys);
+}
+
+static void checkOutgoingShape(UIScrollView *pager, UIImage *picture) {
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 348, 56)];
+    card.traitOverrides.displayScale = 2;
+    [pager.superview addSubview:card];
+    UIImageView *art = [[UIImageView alloc] initWithFrame:CGRectMake(4, 8, 40, 40)];
+    art.image = picture;
+    [card addSubview:art];
+    SPTPlayerTrack *start = sg_state.track;
+    for (NSNumber *shape in @[@(SGRBarArtworkShapeCircle), @(SGRBarArtworkShapeRoundedSquare)]) {
+        BOOL circle = shape.integerValue == SGRBarArtworkShapeCircle;
+        CGFloat radius = circle ? 20 : 8;
+        CALayerCornerCurve curve = circle ? kCACornerCurveCircular : kCACornerCurveContinuous;
+        SGSetInt(SGRKeyBarArtworkShape, shape.integerValue);
+        restyleCardContent(card, 56);
+        [sg_swipe followPager:pager artwork:sg_cardArtwork];
+        art.layer.cornerRadius = 0;
+        art.layer.cornerCurve = circle ? kCACornerCurveContinuous : kCACornerCurveCircular;
+        art.clipsToBounds = NO;
+        sg_state.track = sg_state.future.firstObject;
+        [sg_optionsWatcher playerStateDidChange:sg_state];
+        UIView *old = sg_swipe.preview;
+        HARNESS_CHECK(old && old.superview == card);
+        void (^checkShape)(void) = ^{
+            for (UIView *face in @[art, old])
+                HARNESS_CHECK(face.clipsToBounds && face.layer.cornerRadius == radius && face.layer.cornerCurve == curve);
+        };
+        checkShape();
+        restyleCardContent(card, 56);
+        [sg_swipe followPager:pager artwork:sg_cardArtwork];
+        HARNESS_CHECK(sg_swipe.preview == old);
+        checkShape();
+        [sg_swipe followPager:nil artwork:nil];
+        sg_state.track = start;
+    }
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyBarArtworkShape];
+    SGPrefsChanged();
+    [card removeFromSuperview];
 }
 
 static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, HarnessPagePan *pan) {
@@ -348,33 +418,50 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
     SGRBarText *line = (id)SGRBarPreviewText(start, pager, 300);
     line.frame = pager.bounds;
     [pager addSubview:line];
+    art.clipsToBounds = YES;
+    art.layer.cornerRadius = 20;
+    art.layer.cornerCurve = kCACornerCurveCircular;
     line.title.text = @"Next";
     sg_state.track = next;
     sg_state.future = @[];
     [sg_swipe trackChanged:next visible:YES];
-    HARNESS_CHECK(host.subviews.count == rest.count + 2 && blurOf(art) == 6 && blurOf(pager) == 6);
+    HARNESS_CHECK(host.subviews.count == rest.count + 2 && blurOf(pager) == 6);
     UIView *old = host.subviews[[host.subviews indexOfObject:art] + 1];
     HARNESS_CHECK(!old.userInteractionEnabled && old.accessibilityElementsHidden);
     HARNESS_CHECK(barPixel(old).r == 255 && [((SGRBarText *)sg_swipe.metadataPreview).title.text isEqual:@"Current"]);
-    awaitShift(art, 165);
+    awaitShift(pager, 165);
     fixtureTime += .30;
     [pan advanceFrame];
     HARNESS_CHECK(!CGRectIsNull(SGRNowPlayingCardFrameIn(host.window, NULL)) && old.window);
-    HARNESS_CHECK(old.transform.tx < -125 && fabs(old.transform.a - .8) < .001 && blurOf(old) == 6);
-    fixtureTime += .85;
-    HARNESS_AWAIT(old.alpha == 0 && pager.layer.presentationLayer.opacity > .99);
-    HARNESS_CHECK(art.layer.presentationLayer.opacity == 0 && barPixel(native).r == 255 && [line.title.text isEqual:@"Next"]);
-    native.image = green;
+    HARNESS_CHECK(old.alpha == 1 && CGRectEqualToRect(old.frame, art.frame) && barPixel(old).r == 255);
+    void (^delayedCover)(UIImage *, BOOL) = ^(UIImage *destination, BOOL forward) {
+        UIView *held = sg_swipe.preview;
+        native.image = picture(UIColor.grayColor, nil);
+        fixtureTime += 1.15;
+        [pan advanceFrame];
+        HARNESS_CHECK(art.layer.presentationLayer.opacity == 0 && held == sg_swipe.preview && held.alpha == 1);
+        HARNESS_CHECK(held.layer.cornerRadius == 20 && CGRectEqualToRect(held.frame, art.frame));
+        HARNESS_CHECK(forward ? barPixel(held).r == 255 : barPixel(held).g == 255);
+        HARNESS_CHECK(forward ? pager.layer.presentationLayer.opacity > .99 : pager.layer.presentationLayer.opacity == 0);
+        native.image = destination;
+        [pan advanceFrame];
+        HARNESS_CHECK(held.window && held.alpha == 1);
+        fixtureTime += .115;
+        HARNESS_AWAIT(held.alpha > 0 && held.alpha < 1 && art.layer.presentationLayer.opacity > 0 &&
+                      art.layer.presentationLayer.opacity < 1);
+        checkBlurredCircle(held);
+        fixtureTime += .15;
+    };
+    delayedCover(green, YES);
     HARNESS_AWAIT(!sg_swipe.preview && art.layer.presentationLayer.opacity > .99);
     HARNESS_CHECK(barPixel(native).g == 255);
-    native.image = red;
     sg_state.track = start;
     sg_state.future = @[next];
     [sg_swipe trackChanged:start visible:YES];
     HARNESS_CHECK(!old.superview && host.subviews.count == rest.count + 2);
     HARNESS_CHECK(barPixel(sg_swipe.preview).g == 255 && [((SGRBarText *)sg_swipe.metadataPreview).title.text isEqual:@"Next"]);
     awaitShift(pager, -165);
-    fixtureTime += 1.1;
+    delayedCover(red, NO);
     HARNESS_AWAIT(sg_swipe.preview.alpha == 0 && art.layer.presentationLayer.opacity > .99 &&
                   pager.layer.presentationLayer.opacity == 0);
     HARNESS_CHECK(barPixel(native).r == 255 && [line.title.text isEqual:@"Next"]);
@@ -385,11 +472,12 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
     sg_state.track = next;
     sg_state.future = @[];
     [sg_swipe trackChanged:next visible:YES];
-    HARNESS_CHECK(blurOf(art) == 6);
+    HARNESS_CHECK(sg_swipe.preview.alpha == 1 && barPixel(sg_swipe.preview).r == 255);
     UIView *leaving = sg_swipe.preview;
     sg_state.track = start;
     [sg_swipe trackChanged:start visible:YES];
     HARNESS_CHECK(!leaving.window && host.subviews.count == rest.count + 2);
+    HARNESS_CHECK([((SGRBarText *)sg_swipe.metadataPreview).title.text isEqual:@"Next"]);
     harnessMotion = reduceMotion;
     HARNESS_AWAIT(!art.layer.filters && !pager.layer.filters);
     [sg_swipe trackChanged:start visible:YES];
@@ -401,7 +489,8 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
     line.title.text = @"Local";
     [sg_swipe trackChanged:local visible:YES];
     fixtureTime += 2.9;
-    HARNESS_AWAIT(sg_swipe.preview.alpha == 0 && pager.layer.presentationLayer.opacity > .99);
+    HARNESS_AWAIT(sg_swipe.preview.alpha == 1 && pager.layer.presentationLayer.opacity > .99 &&
+                  art.layer.presentationLayer.opacity == 0);
     HARNESS_CHECK(art.layer.presentationLayer.opacity == 0 && [line.title.text isEqual:@"Local"]);
     native.image = nil;
     fixtureTime += .11;
@@ -420,7 +509,7 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
     void (^finishArrival)(void) = ^{
         HARNESS_AWAIT(art.layer.presentationLayer.opacity > 0 && art.layer.presentationLayer.opacity < 1 &&
                       pager.layer.presentationLayer.opacity > 0 && pager.layer.presentationLayer.opacity < 1);
-        HARNESS_CHECK(blurOf(art) > 0 && blurOf(pager) > 0);
+        HARNESS_CHECK(blurOf(sg_swipe.preview) > 0 && blurOf(pager) > 0);
         fixtureTime += .75;
         HARNESS_AWAIT(!sg_swipe.preview && !sg_swipe.metadataPreview && art.layer.presentationLayer.opacity > .99 &&
                       pager.layer.presentationLayer.opacity > .99);
@@ -460,7 +549,7 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
             sg_state.track = partial;
             [sg_swipe trackChanged:partial visible:YES];
             SGRBarText *out = (id)sg_swipe.metadataPreview;
-            HARNESS_CHECK(barPixel(sg_swipe.preview).r == 255 && [out.title.text isEqual:@"Current"] &&
+            HARNESS_CHECK(barPixel(sg_swipe.preview).r == 255 && [out.title.text isEqual:rapid ? @"Next" : @"Current"] &&
                           [out.artists.text isEqual:@"Artist"]);
             [out layoutIfNeeded];
             HARNESS_CHECK([out.title convertPoint:CGPointZero toView:host].x == 56 &&
@@ -488,6 +577,12 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
     puts("PASS full and minimized delayed and early arrivals, rapid skips and invisible return");
 
     HarnessPage *first = informationPage(pager, 0, @"current:spotify:track:current", @"Current", @"Artist", NO);
+    UICollectionViewCell *retired = [[UICollectionViewCell alloc] initWithFrame:first.page.frame];
+    retired.accessibilityIdentifier = kPageId;
+    [retired.contentView addSubview:makePage(@"Current", nil, NO, @"Artist").subviews.firstObject];
+    [first insertSubview:retired atIndex:0];
+    placeText(retired);
+    retired.hidden = YES;
     [first render:@"우린 그렇게 사랑해서" artist:@"강민경, CHOI JUNG HOON of JANNABI"];
     sg_state.track = next;
     [sg_swipe trackChanged:next visible:YES];
@@ -495,6 +590,7 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
     native.image = green;
     fixtureTime += .35;
     HARNESS_AWAIT(art.layer.presentationLayer.opacity > 0 && pager.layer.presentationLayer.opacity == 0);
+    HARNESS_CHECK(![first indexPathForCell:retired] && retired.hidden && CGRectEqualToRect(retired.frame, first.page.frame));
     first.item = [HarnessInformation itemWithID:@"current:spotify:track:next" title:@"우린 그렇게 사랑해서"
                                       subtitle:@"강민경"];
     fixtureTime += .05;
@@ -502,12 +598,60 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
     SGRBarText *firstText = objc_getAssociatedObject(first.page, &kTextKey);
     HARNESS_CHECK([firstText.title.text isEqual:@"우린 그렇게 사랑해서"] &&
                   [firstText.artists.text isEqual:@"강민경, CHOI JUNG HOON of JANNABI"]);
+    first.item = [HarnessInformation itemWithID:@"current:spotify:track:next" title:@"Updated title" subtitle:@"강민경"];
+    [first render:@"Updated title" artist:@"강민경"];
+    sg_state.track = start;
+    [sg_swipe trackChanged:start visible:YES];
+    HARNESS_CHECK([((SGRBarText *)sg_swipe.metadataPreview).title.text isEqual:@"Updated title"]);
     [first removeFromSuperview];
     pager.contentOffset = CGPointMake(300, 0);
     native.image = red;
     sg_state.track = start;
     [sg_swipe trackChanged:start visible:NO];
-    puts("PASS playlist first track appears when the snapshot binds after the last text layout");
+    puts("PASS playlist first track appears over a hidden reuse cell when the snapshot binds after layout");
+
+    pager.contentOffset = CGPointZero;
+    HarnessPage *(^swiftPage)(NSString *, NSString *, NSString *, NSString *) =
+        ^HarnessPage *(NSString *identifier, NSString *title, NSString *subtitle, NSString *artist) {
+            HarnessPage *view = informationList(pager, 0);
+            view.swiftSource = [HarnessInformation bindPlaylistIn:view id:identifier title:title subtitle:subtitle];
+            [pager addSubview:view];
+            [view layoutIfNeeded];
+            UICollectionViewCell *cell = view.page;
+            HARNESS_CHECK(cell);
+            cell.accessibilityIdentifier = kPageId;
+            [cell.contentView addSubview:makePage(title, nil, NO, artist).subviews.firstObject];
+            placeText(cell);
+            return view;
+        };
+    HarnessPage *unknown = swiftPage(nil, @"Next", @"", @"Artist");
+    HARNESS_CHECK([SGRBarRenderedLabels(pager, next).title isEqual:@"Next"]);
+    [unknown removeFromSuperview];
+    HarnessPage *other = swiftPage(@"previous:spotify:track:current", @"Next", @"Artist", @"Artist");
+    HARNESS_CHECK(!SGRBarRenderedLabels(pager, next).title);
+    [other removeFromSuperview];
+    NSString *nextID = @"current:spotify:track:next";
+    for (NSString *subtitle in @[@"", @"Artist"]) {
+        HarnessPage *pending = swiftPage(nextID, @"Next", subtitle, @"");
+        HARNESS_CHECK([SGRBarRenderedLabels(pager, next).title isEqual:@"Next"]);
+        [pending render:@"Next" artist:@"Artist"];
+        HARNESS_CHECK([SGRBarRenderedLabels(pager, next).artists isEqual:@"Artist"]);
+        [pending render:@"Next" artist:@"Other"];
+        HARNESS_CHECK(!SGRBarRenderedLabels(pager, next).title);
+        [pending removeFromSuperview];
+    }
+    HarnessPage *playlist = swiftPage(nextID, @"skin", @"otuka", @"otuka");
+    sg_state.track = next;
+    [sg_swipe trackChanged:next visible:YES];
+    native.image = green;
+    fixtureTime += .40;
+    finishArrival();
+    [playlist removeFromSuperview];
+    pager.contentOffset = CGPointMake(300, 0);
+    native.image = red;
+    sg_state.track = start;
+    [sg_swipe trackChanged:start visible:NO];
+    puts("PASS Swift diffable playlist title enters even when it differs from the player report");
 
     line.title.text = @"Current";
     line.artists.text = @"Artist";
@@ -529,7 +673,7 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
         if (!early.boolValue) {
             fixtureTime += .35;
             HARNESS_AWAIT(art.layer.presentationLayer.opacity > 0 && art.layer.presentationLayer.opacity < 1);
-            HARNESS_CHECK(blurOf(art) > 0 && barPixel(native).r == 255 && pager.layer.presentationLayer.opacity == 0);
+            HARNESS_CHECK(blurOf(sg_swipe.preview) > 0 && barPixel(native).r == 255 && pager.layer.presentationLayer.opacity == 0);
             line.artists.text = @"Second & Guest";
             fixtureTime += .05;
         } else fixtureTime += .40;
@@ -619,6 +763,9 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
     puts("PASS tagged replacement without image keys, unverified album and late credits during and after entrance");
 
     for (NSInteger direction = -1; direction <= 1; direction += 2) {
+        art.layer.cornerRadius = direction < 0 ? 8 : 20;
+        art.layer.cornerCurve = direction < 0 ? kCACornerCurveContinuous : kCACornerCurveCircular;
+        art.clipsToBounds = YES;
         pager.contentOffset = CGPointMake(300, 0);
         pan.finger = CGPointMake(-direction, 0);
         [pan send:UIGestureRecognizerStateBegan];
@@ -627,8 +774,18 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
         [pan send:UIGestureRecognizerStateChanged];
         void (^reply)(UIImage *) = pendingArtwork[direction > 0 ? @"Next" : @"Previous"];
         HARNESS_CHECK(reply);
+        void (^checkFaces)(void) = ^{
+            UIView *clip = sg_swipe.preview;
+            HARNESS_CHECK(clip.clipsToBounds && clip.subviews.count == 2);
+            for (UIView *face in clip.subviews) {
+                HARNESS_CHECK(face.clipsToBounds && face.layer.cornerRadius == (direction < 0 ? 8 : 20));
+                HARNESS_CHECK(face.layer.cornerCurve == (direction < 0 ? kCACornerCurveContinuous : kCACornerCurveCircular));
+            }
+        };
+        checkFaces();
         reply(picture(UIColor.greenColor, direction > 0 ? @"B" : @"C"));
         [pan send:UIGestureRecognizerStateChanged];
+        checkFaces();
         HARNESS_CHECK(sg_swipe.preview && sg_swipe.metadataPreview);
         for (UIView *clip in @[sg_swipe.preview, sg_swipe.metadataPreview]) {
             UIView *current = clip.subviews.firstObject, *incoming = clip.subviews.lastObject;
@@ -671,6 +828,8 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
         HARNESS_AWAIT([feedback.lastObject isEqual:@(SGFeedbackSkip)]);
         fixtureTime += .08;
         HARNESS_AWAIT(face.transform.a > .88);
+        checkFaces();
+        if (direction > 0) checkBlurredCircle(face);
         BarPixel pixel = barPixel(clip);
         HARNESS_CHECK(!pixel.r && (direction > 0 ? pixel.g : pixel.b) && incoming.window && face.transform.a < 1);
         fixtureTime += .4;
@@ -848,11 +1007,14 @@ static void checkDepth(UIScrollView *pager, UIView *art, UIImageView *native, Ha
 static void checkLateBarArtwork(void) {
     UIViewController *bar = [_TtC18NowPlaying_BarImpl27NowPlayingBarViewController new];
     bar.view.accessibilityIdentifier = @"SPTNowPlayingBar";
+    bar.view.frame = CGRectMake(0, 0, 360, 56);
     UIView *holder = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 40, 40)];
     holder.traitOverrides.displayScale = 2;
     holder.accessibilityIdentifier = @"Encore.ImageView";
     [bar.view addSubview:holder];
     [bar viewDidLayoutSubviews];
+    SGSetInt(SGRKeyBarArtworkShape, SGRBarArtworkShapeCircle);
+    restyleCardContent(bar.view, 56);
     sg_state = [SPTPlayerState new];
     sg_state.track = makeTrack(@"First", @"Artist");
     sg_state.track.URI = @"spotify:track:first";
@@ -862,6 +1024,7 @@ static void checkLateBarArtwork(void) {
     SGOfferPlayingArtwork(first, nil, SGArtworkQualityExact);
     UIImageView *still = (id)holder.subviews.lastObject;
     HARNESS_CHECK(still.image == first && !still.hidden && still.alpha == 1 && CGRectEqualToRect(still.frame, holder.bounds));
+    HARNESS_CHECK(holder.clipsToBounds && holder.layer.cornerRadius == 20);
     UIImageView *native = [[UIImageView alloc] initWithFrame:holder.bounds];
     [holder addSubview:native];
     native.image = first;
@@ -869,14 +1032,25 @@ static void checkLateBarArtwork(void) {
     sg_state.track = makeTrack(@"Next", @"Artist");
     sg_state.track.URI = @"spotify:track:next";
     sg_state.track.metadata = @{@"image_url": @"B"};
+    holder.layer.cornerRadius = 0;
+    holder.clipsToBounds = NO;
+    CABasicAnimation *rounding = [CABasicAnimation animationWithKeyPath:@"cornerRadius"];
+    rounding.fromValue = @0;
+    rounding.toValue = @4;
+    rounding.duration = 1;
+    [holder.layer addAnimation:rounding forKey:@"cornerRadius"];
+    [UIView animateWithDuration:1 animations:^{ restyleCardContent(bar.view, 56); }];
     SGRefreshPlayingArtwork();
     native.alpha = 0;
     native.image = picture(UIColor.greenColor, @"B");
     still = (id)holder.subviews.lastObject;
     HARNESS_CHECK(still.image == native.image && !still.hidden && still.alpha == 1);
+    HARNESS_CHECK(holder.clipsToBounds && holder.layer.cornerRadius == 20 && ![holder.layer animationForKey:@"cornerRadius"]);
     native.alpha = 1;
     SGRefreshPlayingArtwork();
     HARNESS_CHECK(holder.subviews.count == 1 && holder.subviews.firstObject == native);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyBarArtworkShape];
+    SGPrefsChanged();
     sg_state = nil;
     playingCover = nil;
     coverOwner = nil;
@@ -935,6 +1109,7 @@ static void checkSwipes(void) {
     feedback = [NSMutableArray array];
     pendingArtwork = [NSMutableDictionary dictionary];
     harnessMotion = allowMotion;
+    checkOutgoingShape(pager, original);
     [sg_swipe followPager:pager artwork:art];
     HARNESS_CHECK(pan.receiver);
     checkDepth(pager, art, native, pan);
@@ -1047,7 +1222,7 @@ static void checkSwipes(void) {
     void (^held)(NSString *) = ^(NSString *digest) {
         [pan advanceFrame];
         UIImageView *cover = (id)sg_swipe.preview.subviews.lastObject;
-        HARNESS_CHECK([cover isKindOfClass:UIImageView.class] && cover.window && !cover.hidden && cover.alpha == 1 &&
+        HARNESS_CHECK([cover.subviews.firstObject isKindOfClass:UIImageView.class] && cover.window && !cover.hidden && cover.alpha == 1 &&
                       CGRectEqualToRect(cover.frame, sg_swipe.preview.bounds) && [SGAlbumCoverDigest(cover.image) isEqual:digest]);
         HARNESS_CHECK(art.layer.mask && (!!pager.layer.mask == !!sg_swipe.metadataPreview));
         HARNESS_CHECK(!art.layer.animationKeys.count && !pager.layer.animationKeys.count);
@@ -1135,6 +1310,7 @@ static void checkSwipes(void) {
     HARNESS_AWAIT(pager.layer.presentationLayer.opacity > 0 && art.layer.presentationLayer.opacity == 0);
     coverOwner = third.URI;
     still.image = playingCover = picture(UIColor.blueColor, nil);
+    fixtureTime += .1;
     HARNESS_AWAIT(art.layer.presentationLayer.opacity > 0);
     fixtureTime += .75;
     HARNESS_AWAIT(!sg_swipe.preview && !sg_swipe.metadataPreview);
@@ -1183,7 +1359,7 @@ static void checkSwipes(void) {
             [pan send:UIGestureRecognizerStateChanged];
             deliver(@"Next", picture(UIColor.greenColor, @"B"));
             UIImageView *carried = (id)sg_swipe.preview.subviews.firstObject;
-            HARNESS_CHECK([carried isKindOfClass:UIImageView.class] && [SGAlbumCoverDigest(carried.image) isEqual:@"B"] &&
+            HARNESS_CHECK([carried.subviews.firstObject isKindOfClass:UIImageView.class] && [SGAlbumCoverDigest(carried.image) isEqual:@"B"] &&
                           carried.frame.origin.x == 10 && carried.alpha == 1 && !carried.hidden && art.layer.mask);
         }
         [pan send:UIGestureRecognizerStateCancelled];
@@ -1199,7 +1375,7 @@ static void checkSwipes(void) {
         pager.contentOffset = CGPointMake(525, 0);
         [pan send:UIGestureRecognizerStateChanged];
         UIImageView *carried = (id)sg_swipe.preview.subviews.firstObject;
-        HARNESS_CHECK([carried isKindOfClass:UIImageView.class] && [SGAlbumCoverDigest(carried.image) isEqual:@"B"] &&
+        HARNESS_CHECK([carried.subviews.firstObject isKindOfClass:UIImageView.class] && [SGAlbumCoverDigest(carried.image) isEqual:@"B"] &&
                       CGRectEqualToRect(carried.frame, sg_swipe.preview.bounds) && carried.alpha == 1 &&
                       !carried.hidden && art.layer.mask);
         deliver(@"Previous", picture(UIColor.blueColor, @"C"));

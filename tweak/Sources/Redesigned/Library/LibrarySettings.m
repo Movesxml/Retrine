@@ -31,9 +31,7 @@ static const CGFloat kSortRow = 22, kSortGlyph = 12, kSortBar = 7, kSortBarWidth
 // The items pool: up to 8 covers (4x2 small grid, 3x2 grid, 6 compact rows, or 5 standard rows).
 static const NSUInteger kItemPool = 8, kListRows = 5, kCompactRows = 6, kFirstCover = 2;
 
-static SGRPagePreview *libraryPreview(NSString *title, NSString *menuName, NSString *chipsName, NSString *sortName) {
-    SGRPagePreview *card = [[SGRPagePreview alloc] initWithLabel:SGL(@"settings.library.preview.a11y", @"Preview of Your Library")];
-
+static void buildLibrary(SGRPagePreview *card, NSString *title, NSString *menuName, NSString *chipsName, NSString *sortName) {
     // Where the menu's glyph goes on a page `width` wide: before the avatar, on the title row's middle.
     CGRect (^menuFrame)(CGFloat, CGFloat) = ^CGRect(CGFloat width, CGFloat unit) {
         CGFloat middle = (SGRPreviewTitleTop + SGRPreviewTitleRowHeight / 2) * unit, glyph = kMenuGlyph * unit;
@@ -277,7 +275,11 @@ static SGRPagePreview *libraryPreview(NSString *title, NSString *menuName, NSStr
         if (compactChanged) [preview revealPart:titlePart];
         else if (itemsChanged) [preview revealPart:itemsPart];
     };
-    return card;
+}
+
+static SGRPagePreview *libraryPreview(NSString *title, NSString *menuName, NSString *chipsName, NSString *sortName) {
+    return [[SGRPagePreview alloc] initWithLabel:SGL(@"settings.library.preview.a11y", @"Preview of Your Library")
+                                           build:^(SGRPagePreview *card) { buildLibrary(card, title, menuName, chipsName, sortName); }];
 }
 
 SGRPagePreview *SGRLibraryPreview(void) {
@@ -324,6 +326,10 @@ SGModSection *SGRLibrarySection(void) {
         SGL(@"settings.library.keep_filter.title", @"Keep filter"),
         SGL(@"settings.library.keep_filter.subtitle", @"Remember the active Library filter chip across launches"),
         SGRKeyLibraryKeepFilter));
+    SGModRow *singles = SGOptionRow(
+        SGL(@"settings.library.singles.title", @"Singles in Downloaded"),
+        SGL(@"settings.library.singles.subtitle", @"Adds a Singles filter beside Playlists and Albums when Downloaded is selected"),
+        SGRKeyLibrarySingles);
     SGModRow *searchStays = SGAppliesAtOnce(SGOptionRow(
         SGL(@"settings.library.search_stays.title", @"Persistent search"),
         SGL(@"settings.library.search_stays.subtitle", @"Pin a glass search bar below the Library header"),
@@ -363,6 +369,7 @@ SGModSection *SGRLibrarySection(void) {
                         SGL(@"settings.library.compact.subtitle", @"Hides the filter chips under the title. A menu beside it sorts, switches between list and grid, and clears a filter, through Spotify's own controls."),
                         SGRKeyLibraryHideChips), @"libraryPage"),
             keepFilter,
+            SGNeedsRestart(singles),
             searchStays,
             SGNeedsRestart(pinned),
             showLiked,

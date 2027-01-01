@@ -93,8 +93,7 @@ static UIImage *placeholderCover(void) {
     UIFont *title = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold], *artist = [UIFont systemFontOfSize:14];
     _track.font = cinema ? title : SGRModeLabelFontFor(mode, title, UIFontWeightSemibold);
     _artist.font = cinema ? artist : SGRModeLabelFontFor(mode, artist, UIFontWeightRegular);
-    _track.textColor = mode == SGModeAeroDay ? SGColorRGB(0x082947) :
-        mode == SGModeTokyoStereo ? SGColorRGB(0x93FFDC) : UIColor.whiteColor;
+    _track.textColor = SGRModeBarInk(mode, NO);
     _artist.textColor = cinema ? SGColorRGB(0xE0E4EA) : [_track.textColor colorWithAlphaComponent:0.84];
     _glyph.tintColor = SGRModeMiniInk(mode);
     // Replace the three small layers on selection. A gradient's direction,
@@ -201,8 +200,25 @@ static UILabel *caption(UIFontTextStyle style, UIColor *ink) {
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.view.backgroundColor = UIColor.blackColor;
     self.title = SGL(@"settings.visual_mode.title", @"Visual mode");
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:SGL(@"common.save", @"Save")
+    UIBarButtonItem *save = [[UIBarButtonItem alloc] initWithTitle:SGL(@"common.save", @"Save")
         style:UIBarButtonItemStyleDone target:self action:@selector(save)];
+    BOOL light = SGPageColors.style == UIUserInterfaceStyleLight;
+    if (@available(iOS 26.0, *)) {
+        // A done button is a fill of its tint there, and only its title before.
+        save.tintColor = SGAccentFill();
+        for (NSNumber *state in @[@(UIControlStateNormal), @(UIControlStateHighlighted)])
+            [save setTitleTextAttributes:@{NSForegroundColorAttributeName: SGOnAccent()} forState:state.unsignedIntegerValue];
+    } else save.tintColor = light ? UIColor.whiteColor : SGAccentMark();
+    self.navigationItem.rightBarButtonItem = save;
+    if (light) {
+        // The stack takes the theme's appearance, and this page stays dark.
+        UINavigationBarAppearance *bar = [UINavigationBarAppearance new];
+        [bar configureWithOpaqueBackground];
+        bar.backgroundColor = UIColor.blackColor;
+        bar.shadowColor = nil;
+        bar.titleTextAttributes = @{NSForegroundColorAttributeName: UIColor.whiteColor};
+        self.navigationItem.standardAppearance = self.navigationItem.scrollEdgeAppearance = bar;
+    }
     _bundle = SGResourceBundle();
     _images = [NSOperationQueue new];
     _images.maxConcurrentOperationCount = 1;
@@ -547,7 +563,10 @@ static UILabel *caption(UIFontTextStyle style, UIColor *ink) {
         else [defaults removeObjectForKey:SGKeyModeStrengths];
         SGPrefsChanged();
     }
-    if (_choice != SGInt(SGKeyVisualMode, SGModeNormal)) SGSetInt(SGKeyVisualMode, _choice);
+    if (_choice != SGInt(SGKeyVisualMode, SGModeNormal)) {
+        SGRestartWillChange(SGKeyVisualMode, ^id { return @(SGInt(SGKeyVisualMode, SGModeNormal)); });
+        SGSetInt(SGKeyVisualMode, _choice);
+    }
     if (refresh) [NSNotificationCenter.defaultCenter postNotificationName:SGModeStrengthDidChange object:nil];
     if (_choice == live) [self close];
     else [self closeWithCompletion:^{

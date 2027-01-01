@@ -49,9 +49,11 @@
 #import "Shared/AnimatedArtwork/SGMotionClip.h"
 #import "Shared/AnimatedArtwork/SGMotionCatalog.h"
 #import "Shared/AnimatedArtwork/SGAlbumCovers.h"
+#import "Shared/ImageFraming/SGImageFraming.h"
 #import "Redesigned/ArtworkStudio/SGRArtworkStudio.h"
 #import "Album.h"
 #import "AlbumNotes.h"
+#import "AlbumRecommendations.h"
 #import "AlbumCountdown.h"
 #import "Redesigned/Artist/ArtistReleaseOverrides.h"
 #import "Redesigned/Artist/Artist.h"
@@ -597,6 +599,7 @@ static char kScrollContext;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(sgr_coverChanged:) name:SGAlbumCoverChanged object:nil];
     [center addObserver:self selector:@selector(sgr_coverChanged:) name:SGArtworkStudioChanged object:nil];
+    [center addObserver:self selector:@selector(sgr_coverChanged:) name:SGImageFramingDidChange object:nil];
     [center addObserver:self selector:@selector(sgr_updateMotion) name:SGRPlayerVisibilityDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(sgr_updateMotion) name:SGRCoverViewerChanged object:nil];
     [center addObserver:self selector:@selector(sgr_fieldColorDidChange) name:SGRFieldColorDidChangeNotification object:nil];
@@ -605,7 +608,7 @@ static char kScrollContext;
         SGRAlbumHero *hero = weakHero;
         if (!hero) return;
         hero->_overlayImage = image;
-        if (image && hero->_editorial) [hero sgr_dropMotion];
+        if (image && hero->_editorial && SGAlbumCoverChoice(hero->_pictureAlbum, nil)) [hero sgr_dropMotion];
         [hero sgr_setPicture:image ?: hero->_picture.image];
     });
     _clipPage = [[SGRHeaderPage alloc] initWithRefresh:^{ [weakHero sgr_updateMotion]; }];
@@ -615,7 +618,7 @@ static char kScrollContext;
                                       UIApplicationDidEnterBackgroundNotification])
         [center addObserver:self selector:@selector(sgr_appState:) name:name object:nil];
     for (NSNotificationName name in @[NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalStateDidChangeNotification,
-                                      UIAccessibilityReduceMotionStatusDidChangeNotification,
+                                      SGOptimizedModeDidChange, UIAccessibilityReduceMotionStatusDidChangeNotification,
                                       UIAccessibilityVideoAutoplayStatusDidChangeNotification]) {
         [center addObserver:self selector:@selector(sgr_updateMotionSoon) name:name object:nil];
     }
@@ -644,7 +647,7 @@ static char kScrollContext;
 // blurred and dimmed; a picture across the hero, full screen or a clip over the square, is the hero's, moved and all.
 - (void)sgr_fitVeil {
     BOOL square = !_fullCover && !self.displaysMotion && CGRectIsEmpty(_besideFrame);
-    CALayer *picture = self.stillAspect > 1 ? _tallStill : (_extension ?: _picture).layer;
+    CALayer *picture = self.stillAspect ? _tallStill : (_extension ?: _picture).layer;
     NSArray<CALayer *> *art = _motion ? @[picture, _motion] : @[picture];
     if (_render) art = [art arrayByAddingObject:_render];
     _veil.art = square ? @[] : art;
@@ -751,7 +754,7 @@ static char kScrollContext;
 }
 
 - (BOOL)sgr_openCoverMenuAt:(CGPoint)point {
-    return SGRAlbumCoverShowMenu(self, point, SGRAlbumCoverURI(self), _artistName, _albumName);
+    return SGRAlbumCoverShowMenu(self, point, SGRAlbumCoverURI(self), _artistName, _albumName, self.stillAspect ? _editorial : _picture.image);
 }
 
 - (NSArray<UIAccessibilityCustomAction *> *)accessibilityCustomActions {
@@ -785,6 +788,7 @@ static char kScrollContext;
 
 - (CGFloat)stillAspect {
     if (!_tallStill || !_fullCover || !CGRectIsEmpty(_besideFrame)) return 0;
+    if (SGImageFramingHas(SGImageFramingAlbum, _pictureAlbum)) return 1;
     return _editorial.size.height / _editorial.size.width;
 }
 
@@ -831,6 +835,7 @@ static char kScrollContext;
     _pageStyle = style;
     _discVideo = video;
     _discOn = on;
+    SGRDiscView *leaving = nil;
     if (on && !_disc) {
         _disc = [SGRDiscView new];
         _disc.covered = YES;
@@ -846,7 +851,7 @@ static char kScrollContext;
         _shadow.shadowRadius = 10;
         _shadow.shadowOffset = CGSizeMake(0, 4);
     } else if (!on && _disc) {
-        [_disc removeFromSuperview];
+        leaving = _disc;
         _disc = nil;
         [self.layer insertSublayer:_shadow atIndex:0];
         _shadow.shadowOpacity = 0;
@@ -859,6 +864,7 @@ static char kScrollContext;
     _disc.print = print;
     [self sgr_setPicture:_overlayImage ?: _picture.image];
     [self sgr_placeClip];
+    [leaving removeFromSuperview];
     [self sgr_watchViewport];
     [self setNeedsLayout];
 }
@@ -874,11 +880,14 @@ static char kScrollContext;
     CALayer *host = print ? disc.printLayer : _pageStyle ? (_extension ?: _picture).layer : _artwork.layer;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (_motion.superlayer != host) [host addSublayer:_motion];
     _motion.hidden = print && !_mayPrint;
-    _clip.alignTop = !print;
-    [_clip setFrame:host.bounds];
-    if (_choiceTicket) SGRDesignMotion(_motion, _motionURI);
+    BOOL framed = SGImageFramingHas(SGImageFramingAlbum, _motionURI);
+    _clip.alignTop = !print && !framed;
+    CGRect frame = host.bounds;
+    if (framed && _clip.videoSize.width > 0)
+        frame = SGImageFramingRect(_clip.videoSize, frame.size, SGImageFramingGet(SGImageFramingAlbum, _motionURI));
+    [_clip setFrame:frame];
+    SGRDesignMotion(_motion, host, _choiceTicket ? _motionURI : nil);
     [CATransaction commit];
 }
 
@@ -1302,7 +1311,12 @@ NSString *SGRAlbumCoverURI(UIView *hero) {
 
 - (void)sgr_coverChanged:(NSNotification *)note {
     if (note.object && ![note.object isEqual:SGRAlbumCoverURI(self)]) return;
-    if ([note.name isEqual:SGArtworkStudioChanged]) {
+    if ([note.name isEqual:SGArtworkStudioChanged] || [note.name isEqual:SGImageFramingDidChange]) {
+        if (_tallStill) {
+            [self sgr_frameEditorial];
+            [self.superview setNeedsLayout];
+            [SGRAlbumPageOf(self) setNeedsLayout];
+        }
         [self sgr_setPicture:_overlayImage ?: _picture.image];
         [self setNeedsLayout];
         return;
@@ -1361,7 +1375,7 @@ NSString *SGRAlbumCoverURI(UIView *hero) {
     });
     BOOL lookup = !_choiceTicket && key && SGMotionAppleMusicOn();
     NSArray<NSURL *> *opening = lookup && albumURI && CGRectIsEmpty(_besideFrame)
-        ? SGMotionPageArtwork(albumURI, artist, album, _fullCover && !_overlayImage, pixels) : nil;
+        ? SGMotionPageArtwork(albumURI, artist, album, _fullCover && !_choiceTicket, pixels) : nil;
     SGRAlbumField(self).awaitingArtwork = opening != nil;
     if (!lookup) return;
     // Catalog answers outlive trimmed clips. Never keep the veil through a download.
@@ -1372,7 +1386,7 @@ NSString *SGRAlbumCoverURI(UIView *hero) {
     });
     void (^still)(SGMotionIdentifierOutcome) = ^(SGMotionIdentifierOutcome outcome) {
         SGRAlbumHero *hero = weakSelf;
-        if (!hero || hero->_overlayImage || !albumURI || !SGMotionAppleMusicOn()) {
+        if (!hero || hero->_choiceTicket || !albumURI || !SGMotionAppleMusicOn()) {
             SGRAlbumField(hero).awaitingArtwork = NO;
             return;
         }
@@ -1380,7 +1394,7 @@ NSString *SGRAlbumCoverURI(UIView *hero) {
         SGMotionPageStill(artist, album, albumURI, outcome, pixels, ^(UIImage *image, UIColor *background) {
             SGRAlbumHero *target = weakSelf;
             if (!target || target->_motionGeneration != generation || SGRAlbumPageOf(target) != weakPage || target->_clip) return;
-            if (!image || target->_overlayImage) { SGRAlbumField(target).awaitingArtwork = NO; return; }
+            if (!image || target->_choiceTicket) { SGRAlbumField(target).awaitingArtwork = NO; return; }
             [target sgr_installStill:image background:background];
         });
     };
@@ -1483,9 +1497,17 @@ NSString *SGRAlbumCoverURI(UIView *hero) {
     SGRAlbumSetCoverColor(self, self.stillAspect ? _detailBackground : nil);
 }
 
+- (void)sgr_frameEditorial {
+    UIImage *image = _editorial;
+    if (SGImageFramingHas(SGImageFramingAlbum, _pictureAlbum)) {
+        CGFloat side = image.size.width * image.scale;
+        image = SGImageFramingRender(image, SGImageFramingGet(SGImageFramingAlbum, _pictureAlbum), CGSizeMake(side, side));
+    }
+    _tallStill.contents = (__bridge id)image.CGImage;
+}
 - (void)sgr_showEditorial {
     _tallStill = [CALayer layer];
-    _tallStill.contents = (__bridge id)_editorial.CGImage;
+    [self sgr_frameEditorial];
     _tallStill.zPosition = 0.5;
     [_artwork.layer addSublayer:_tallStill];
     if (self.stillAspect) [self sgr_syncStillColor];
@@ -1558,7 +1580,7 @@ NSString *SGRAlbumCoverURI(UIView *hero) {
     if (!_disc) [self sgr_stopWatchingViewport];
     if (_clip) _discClipState = nil;
     _waitingForReveal = NO;
-    SGRDesignMotion(_motion, nil);
+    SGRDesignMotion(_motion, nil, nil);
     [_clip invalidate];
     _clip = nil;
     _motion = nil;
@@ -1624,6 +1646,7 @@ NSString *SGRAlbumCoverURI(UIView *hero) {
         CGSize size = _clip.videoSize;
         CGFloat ratio = (size.width > 0 && size.height > 0) ? size.height / size.width : 0;
         _motionAspect = ratio > 0 ? ratio : 1.0;
+        [self sgr_placeClip];
     }
     if (before != _motionAspect) [SGRAlbumPageOf(self) setNeedsLayout];
     if (before || _motionAspect) [self.superview setNeedsLayout];
@@ -1834,6 +1857,8 @@ NSString *SGRAlbumCoverURI(UIView *hero) {
     SGAlbumCoverBindHost(source, album, album);
     UIImage *image = source.image;
     if (image && source.bounds.size.width >= kMinCover) _picture.image = image;
+    if (image && SGImageFramingHas(SGImageFramingAlbum, album) && !SGAlbumCoverChoice(album, nil))
+        SGImageFramingBindAlbum(album, SGAlbumCoverDigest(image));
     SGAlbumCoverBindHost(_picture, album, album);
     [self sgr_setPicture:_overlayImage ?: _picture.image];
     static BOOL logged;
@@ -2392,6 +2417,7 @@ static SGRHeaderInfo *applyInfo(UIView *header, UIView *page, UIView *headerItem
     *artist = line ?: trimmed(parent.accessibilityLabel);
     NSString *albumURI = SGSpotifyValidURI(uri, @"album") ? uri : nil;
     SGRAlbumNotesUpdate(header, page, *artist, *album, albumURI);
+    SGRAlbumRecommendationsUpdate(page, albumURI);
     SGRAlbumCountdownUpdate(page, headerItem, uri, *parts, SGRAlbumKnownReleaseDate(albumURI));
     if (albumURI) *parts = SGRReleaseMetadata(*parts, SGRAlbumReleaseOverride(albumURI));
     UIFont *font = !measureBeside && SGFlag(SGRKeyAlbumGenre, NO) ?
@@ -2441,6 +2467,7 @@ static SGRHeaderInfo *applyInfo(UIView *header, UIView *page, UIView *headerItem
     UIView *gear = show ? SGRFindByIdentifier(header, @"SettingsButton", &kSettingsKey) : nil;
     UIView *follow = show ? SGRFindByIdentifier(header, @"Curation.FollowButtonElementKit.FollowButton", &kFollowKey) : nil;
     info.showActions = show;
+    info.roomyThreeActions = albumURI != nil;
     pinned.followsHeaderMaterial = !show;
     BOOL moved = albumURI && SGAlbumDownloadMoves(more, download);
     if (show) [info showShuffle:gear play:follow trailing:bell.hidden ? nil : bell

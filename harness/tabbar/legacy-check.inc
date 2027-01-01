@@ -15,6 +15,17 @@ static void checkUnsizedPlatter(void) {
     }
 }
 
+// A bar that is no capsule: a card with corners inside its glass's cuts the line's ends.
+extern void SGHarnessSetSquareLook(BOOL square);
+static void checkSquareCard(void) {
+    SGHarnessSetSquareLook(YES);
+    SGRNowPlayingBarFollowTabBar();
+    UIView *glass = nil, *card = SGRNowPlayingCardSource(&glass);
+    HARNESS_CHECK(card.layer.cornerRadius == 2 && [card.layer.cornerCurve isEqual:kCACornerCurveCircular]);
+    SGHarnessSetSquareLook(NO);
+    SGRNowPlayingBarFollowTabBar();
+}
+
 static CGFloat splitDiameter(UIView *circle) {
     CGRect frame = shownFrame(circle, circle.window);
     HARNESS_CHECK(fabs(frame.size.height-frame.size.width)<.5);
@@ -140,9 +151,47 @@ static void checkQuietRail(UIView *host) {
     HARNESS_CHECK([NSFileManager.defaultManager removeItemAtPath:file error:nil]);
 }
 
+static void checkLegacyThemeSync(SGHarnessChrome *chrome, UITabBar *main, UITabBar *apart) {
+    SGRSetTokenTheme(@{@"":SGRThemeResolve(@{@"base":SGRThemeLight}, nil, nil, NO)});
+    SGSetEnabled(SGRKeyTabTintTranslucent, YES);
+    SGSetEnabled(SGRKeyNavbarLensAccent, YES);
+    [NSNotificationCenter.defaultCenter postNotificationName:SGPageThemeDidChange object:nil];
+    SGRSetTabBarMinimized(YES, NO);
+    HARNESS_CHECK(SGRTabBarMinimized());
+    [chrome.view layoutIfNeeded];
+    for (UITabBar *bar in @[main, apart]) {
+        NSArray *buttons = viewsNamed(bar, @"SGRLegacyTabButton");
+        HARNESS_CHECK(buttons.count == 2);
+        for (UIButton *button in buttons)
+            HARNESS_CHECK([button.configuration.baseForegroundColor isEqual:UIColor.blackColor]);
+    }
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyNavbarLensAccent];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyTabTintTranslucent];
+    SGPrefsChanged();
+    SGRSetTokenTheme(nil);
+    [NSNotificationCenter.defaultCenter postNotificationName:SGPageThemeDidChange object:nil];
+    SGRSetTabBarMinimized(NO, NO);
+}
+
 static void runLegacy(UIWindow *window) {
-    checkUnsizedPlatter();
     NSArray *args = NSProcessInfo.processInfo.arguments;
+    if ([args containsObject:@"mode-accent"]) {
+        UITableViewController *page = (id)SGRNavbarSettingsPage();
+        UITableView *table = page.tableView;
+        UISwitch *accent = nil;
+        for (NSInteger section = 0; section < table.numberOfSections; section++) {
+            if ([table numberOfRowsInSection:section] != 2) continue;
+            NSIndexPath *path = [NSIndexPath indexPathForRow:1 inSection:section];
+            UITableViewCell *cell = [table.dataSource tableView:table cellForRowAtIndexPath:path];
+            if ([cell.contentConfiguration isKindOfClass:UIListContentConfiguration.class] &&
+                [((UIListContentConfiguration *)cell.contentConfiguration).text isEqual:@"Tabs in the accent"])
+                accent = (UISwitch *)cell.accessoryView;
+        }
+        HARNESS_CHECK(accent.isOn && !accent.enabled && ![NSUserDefaults.standardUserDefaults objectForKey:SGRKeyNavbarLensAccent]);
+        puts("[harness] PASS forced Legacy mode accent");
+        exit(0);
+    }
+    checkUnsizedPlatter();
     BOOL one = [args containsObject:@"single"], three = [args containsObject:@"trio"];
     BOOL regular = [args containsObject:@"regular"];
     BOOL rail = [args containsObject:@"rail"];
@@ -284,6 +333,7 @@ static void runLegacy(UIWindow *window) {
                           CGRectEqualToRect(normal.presentationLayer.frame,expanded) && normal.presentationLayer.opacity==1);
         }
     }
+    if (!regular && !one && ![args containsObject:@"opaque"]) checkLegacyThemeSync(chrome, main, apart);
     SGRSetTabBarMinimized(YES,NO);
     BOOL minimized = !regular && !one;
     HARNESS_CHECK(SGRTabBarMinimized() == minimized);
@@ -292,7 +342,10 @@ static void runLegacy(UIWindow *window) {
         CGRect slot = SGRTabBarInlineSlot(window,56);
         HARNESS_CHECK(!CGRectIsNull(slot));
         HARNESS_AWAIT(fabs(CGRectGetMidY(SGRNowPlayingCardFrameIn(window,NULL)) - CGRectGetMidY(slot)) < .5);
+        // A minimizing turned back leaves the card's springs running, and the line on the glass the screen shows.
+        HARNESS_AWAIT(lineAtRest(chrome));
         checkCompactSwitch(chrome);
+        checkSquareCard();
         CGPoint p = CGPointMake(CGRectGetMidX(slot),CGRectGetMidY(slot));
         HARNESS_CHECK([[window hitTest:p withEvent:nil] isDescendantOfView:chrome.npb]);
         transitionEvent(1, YES, NO);

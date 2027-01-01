@@ -226,16 +226,18 @@ static void mirrorSubviews(UIView *root) {
     NSMutableArray<SGRPreviewPart *> *_parts, *_overlays;
     __weak UIView *_revealed;
     __weak UIView *_tabBar;
+    void (^_build)(SGRPagePreview *card);
+    NSArray<UIColor *> *_colors;   // the theme's as the card was last built, empty without one
     id _drawn;
     BOOL _hasDrawn;
     BOOL _stale;   // the settings changed while the card was out of sight, and are not drawn yet
     id<NSObject> _observer;
 }
 
-- (instancetype)initWithLabel:(NSString *)label {
+- (instancetype)initWithLabel:(NSString *)label build:(void (^)(SGRPagePreview *card))build {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
+    _build = [build copy];
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    self.backgroundColor = SGCardBackground();
     self.layer.cornerRadius = kCardRadius;
     self.layer.cornerCurve = kCACornerCurveContinuous;
     self.clipsToBounds = YES;
@@ -257,12 +259,52 @@ static void mirrorSubviews(UIView *root) {
     [_page addSubview:_fade];
     _parts = [NSMutableArray array];
     _overlays = [NSMutableArray array];
-    self.fieldColor = UIColor.blackColor;
+    [self rebuild];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(themeChanged) name:SGPageThemeDidChange object:nil];
     return self;
 }
 
 - (void)dealloc {
     if (_observer) [NSNotificationCenter.defaultCenter removeObserver:_observer];
+}
+
+static NSArray<UIColor *> *themeColors(void) {
+    id<SGPageTheme> theme = SGPageColors;
+    return theme ? @[theme.canvas, theme.card, theme.primary, theme.secondary, theme.accent, theme.hairline, SGRTertiary(), SGRSolidGlassFill()] : @[];
+}
+
+// The parts are made in the theme's colors, white on a cover's color and white as the page's ink alike, so other colors
+// need other parts. NO, with nothing done, while the colors are those the card was built in.
+- (BOOL)rebuild {
+    NSArray<UIColor *> *colors = themeColors();
+    if ([colors isEqual:_colors]) return NO;
+    _colors = colors;
+    for (NSMutableArray<SGRPreviewPart *> *views in @[_parts, _overlays]) {
+        for (SGRPreviewPart *view in views) [view removeFromSuperview];
+        [views removeAllObjects];
+    }
+    _moved = nil;
+    self.topTint = nil;
+    self.backgroundColor = SGCardBackground();
+    self.fieldColor = SGPageBackground();
+    _build(self);
+    return YES;
+}
+
+- (BOOL)followTheme {
+    if (![self rebuild]) return NO;
+    _drawn = self.state();
+    [UIView performWithoutAnimation:^{
+        self.apply(self, self->_drawn);
+        [self layoutPageRevealing:nil];
+    }];
+    return YES;
+}
+
+- (void)themeChanged {
+    if (!self.window) return;
+    if ([self inSight]) [self followTheme];
+    else _stale = YES;
 }
 
 // At once, inside a change's animation too: the gradients that end in the field (the foot's fade, a header's
@@ -451,6 +493,7 @@ static void orient(SGRPreviewPart *part, BOOL rtl) {
     if (_moved) _moved();
     if (!_stale || !self.window || ![self inSight]) return;
     _stale = NO;
+    if ([self followTheme]) return;
     id state = self.state();
     if (![state isEqual:_drawn]) [self draw:state animated:NO fromTop:NO];
 }
@@ -473,6 +516,7 @@ static void orient(SGRPreviewPart *part, BOOL rtl) {
         }];
     }
     // Whatever changed while the card was away, the accent color among it, drawn at once.
+    [self rebuild];
     [self draw:self.state() animated:NO fromTop:YES];
 }
 
@@ -565,10 +609,10 @@ static const CGFloat kLogoHeightInBars = 3, kLogoDetailGap = 4;
     _about.hidden = !description;
 }
 
-// The artwork, and the field it dissolves into with the page's, from the same cover.
+// The artwork, and the field it dissolves into with the page's, from the same cover; a theme's pages keep its canvas.
 - (void)setCover:(NSUInteger)cover {
     _cover = cover;
-    UIColor *field = SGRPageColorFor(SGRPreviewColor(cover));
+    UIColor *field = SGPageColors.canvas ?: SGRPageColorFor(SGRPreviewColor(cover));
     self.card.fieldColor = field;
     setGradient(self.dissolve, @[[field colorWithAlphaComponent:0], field]);
     self.artwork.image = SGRPreviewArt(cover);
@@ -704,6 +748,7 @@ static const CGFloat kTrackTitle = 8, kTrackArtist = 6, kTrackGlyph = 14, kTrack
 static const CGFloat kTrackTitleShare = 0.42, kTrackArtistShare = 0.26;   // of the room for the text
 // The trailing word's white, a little under the numbers' full white, legible on a tinted field.
 static const CGFloat kTrackWordAlpha = 0.85;
+static const CGFloat kTrackBandAlpha = 0.08, kTrackBandAlphaContrast = 0.14;
 
 @interface SGRPreviewTracks ()
 @property (nonatomic, weak) UIView *part;
@@ -731,17 +776,23 @@ SGRPreviewTracks *SGRPreviewAddTracks(SGRPagePreview *card, NSUInteger count, BO
         line.backgroundColor = SGRHairline();
         [rows addObject:@[lead, SGRPreviewBar(SGRPrimary()), SGRPreviewBar(SGRSecondary()), word, SGRPreviewSymbol(@"ellipsis", SGRTertiary()), line]];
     }
+    UIView *band = [UIView new];
+    band.accessibilityIdentifier = @"retrine.preview.tracks.playingBand";
     UIView *part = [card addPartWithLayout:^CGFloat(UIView *view, CGFloat width, CGFloat unit) {
         SGRPreviewTracks *owner = tracks;
+        BOOL neutral = owner.neutralPlaying;
         CGFloat row = kTrackRow * unit, art = kTrackArt * unit, textX = SGRPagePreviewMargin + art + kTrackTextGap * unit;
         CGFloat glyph = kTrackGlyph * unit, hairline = 1 / UIScreen.mainScreen.scale, room = width - textX;
+        band.frame = CGRectMake(0, 0, width, row);
+        band.backgroundColor = [SGRPrimary() colorWithAlphaComponent:SGRIncreaseContrast() ? kTrackBandAlphaContrast : kTrackBandAlpha];
+        band.alpha = neutral;
         [rows enumerateObjectsUsingBlock:^(NSArray<UIView *> *views, NSUInteger i, BOOL *stop) {
             CGFloat y = i * row, middle = y + row / 2;
             views[0].frame = CGRectMake(SGRPagePreviewMargin, middle - art / 2, art, art);
             views[0].layer.cornerRadius = kTrackArtRadius * unit;
             if ([views[0] isKindOfClass:UILabel.class]) ((UILabel *)views[0]).font = SGRPreviewFont(kTrackNumber, UIFontWeightRegular, unit);
-            // The playing track's title is in the accent color, as Spotify's green is.
-            views[1].backgroundColor = i == 0 ? SGRAccent() : SGRPrimary();
+            // The playing track's title is in the accent color, as Spotify's green is, unless the band marks it.
+            views[1].backgroundColor = i == 0 && !neutral ? SGRAccent() : SGRPrimary();
             CGFloat titleY = owner.showsArtists ? middle - (kTrackTitle + kTrackLineGap) * unit : middle - kTrackTitle * unit / 2;
             views[1].frame = CGRectMake(textX, titleY, room * kTrackTitleShare, kTrackTitle * unit);
             views[2].frame = CGRectMake(textX, middle + kTrackLineGap * unit, room * kTrackArtistShare, kTrackArtist * unit);
@@ -756,10 +807,11 @@ SGRPreviewTracks *SGRPreviewAddTracks(SGRPagePreview *card, NSUInteger count, BO
             word.frame = CGRectMake(wordX, y, CGRectGetMinX(views[4].frame) - kTrackTextGap * unit - wordX, row);
             word.alpha = owner.trailing != nil;
             views[5].frame = CGRectMake(textX, y + row - hairline, room, hairline);
-            views[5].alpha = i + 1 < rows.count;
+            views[5].alpha = i + 1 < rows.count && !(i == 0 && neutral);
         }];
         return rows.count * row;
     }];
+    [part addSubview:band];
     for (NSArray<UIView *> *views in rows) for (UIView *view in views) [part addSubview:view];
     tracks.part = part;
     return tracks;
@@ -873,7 +925,7 @@ UIView *SGRPreviewAddShelf(SGRPagePreview *card, NSString *headingText, NSUInteg
     CGSize tileSize = tiles == SGRPreviewTilesWide ? kTileWide : tiles == SGRPreviewTilesTall ? kTileTall : kTileSquare;
     NSMutableArray<NSArray<UIView *> *> *items = [NSMutableArray array];
     for (NSUInteger i = 0; i < kShelfTiles; i++) {
-        UIView *extra = captioned ? SGRPreviewBar(SGRSecondary()) : SGRPreviewSymbol(@"play.fill", SGRPrimary());
+        UIView *extra = captioned ? SGRPreviewBar(SGRSecondary()) : SGRPreviewSymbol(@"play.fill", UIColor.whiteColor);
         [items addObject:@[SGRPreviewCover(firstCover + i), extra]];
     }
     UIView *part = [card addPartWithLayout:^CGFloat(UIView *view, CGFloat width, CGFloat unit) {
@@ -928,7 +980,6 @@ UIView *SGRPreviewAddShelf(SGRPagePreview *card, NSString *headingText, NSUInteg
     _card = card;
     _note = [UILabel new];
     _note.text = marked ? nil : note;
-    _note.textColor = SGGrey();
     _note.numberOfLines = 0;
     return self;
 }
@@ -942,6 +993,12 @@ UIView *SGRPreviewAddShelf(SGRPagePreview *card, NSString *headingText, NSUInteg
     }
     [_header addSubview:_card];
     [self leadWithPreview:_header below:@[_note]];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dressNote) name:SGPageThemeDidChange object:nil];
+    [self dressNote];
+}
+
+- (void)dressNote {
+    _note.textColor = SGGrey();
 }
 
 - (CGFloat)layOutHeaderForWidth:(CGFloat)width {

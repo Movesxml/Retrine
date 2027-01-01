@@ -14,6 +14,27 @@
 
 static NSMutableOrderedSet *sPicked;
 #include "DJQueueState.inc"
+
+static NSString *sSetPage, *sSetInteraction;
+static NSString *usableID(id value) { return [value isKindOfClass:NSString.class] && [value length] ? value : nil; }
+typedef NS_ENUM(NSUInteger, SGDJSetRelation) { SGDJUnknownSet, SGDJSameSet, SGDJDifferentSet };
+static SGDJSetRelation setRelation(SPTPlayerTrack *track, NSString *page, NSString *interaction) {
+    NSString *p = usableID(track.metadata[@"page_instance_id"]), *i = usableID(track.metadata[@"interaction_id"]);
+    if ((p && page && ![p isEqual:page]) || (i && interaction && ![i isEqual:interaction])) return SGDJDifferentSet;
+    return (p && page) || (i && interaction) ? SGDJSameSet : SGDJUnknownSet;
+}
+
+static SPTPlayerTrack *segmentAnchor(SPTPlayerState *state) {
+    SPTPlayerTrack *anchor = nil;
+    for (SPTPlayerTrack *t in state.future) {
+        if ([SGURIString(t.URI) isEqual:@"spotify:delimiter"]) break;
+        if (isCoreQueued(t)) continue;
+        if (setRelation(t,sSetPage,sSetInteraction) == SGDJDifferentSet) break;
+        if (isDJTrack(t)) anchor = t;
+    }
+    return anchor;
+}
+
 #include "DJQueuePlayback.inc"
 #include "DJQueueTransitions.inc"
 #include "DJQueueHistory.inc"
@@ -810,8 +831,8 @@ static void drawNewSegmentButton(UIView *page) {
         return;
     }
     sButtonNeedsDraw = NO;
-    UIView *edit = identified(page,@"queue-edit-button");
-    drawButton(page,edit,sDJActive && SGEnabled(SGKeyDJQueuePickButton) && shown(edit,page) && !queueInEdit(page));
+    UIView *edit = sDJActive && SGEnabled(SGKeyDJQueuePickButton) ? identified(page,@"queue-edit-button") : nil;
+    drawButton(page,edit,shown(edit,page) && !queueInEdit(page));
 }
 static void drawNewSegmentButtonSoon(UIView *page) {
     if (page) dispatch_async(dispatch_get_main_queue(),^{ if (page == sQueuePageView) drawNewSegmentButton(page); });
@@ -1003,15 +1024,15 @@ static void swipeProjectedTrack(SGDJGesture *g, UIPanGestureRecognizer *pan) {
 
 // Without the queue controller's pan callback, claim only horizontal gestures on projected rows.
 @interface SGDJQueuePan : UIPanGestureRecognizer <UIGestureRecognizerDelegate>
-@property(nonatomic, weak) UIViewController *owner;
+@property(nonatomic, weak) UIViewController *queueController;
 @property(nonatomic, strong) SGDJGesture *row;
 @end
 @implementation SGDJQueuePan
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
     UITableView *table = (id)self.view;
     CGPoint velocity = [(UIPanGestureRecognizer *)gesture velocityInView:table];
-    if (!sDJActive || fabs(velocity.x) <= fabs(velocity.y) || queueInEdit(self.owner.viewIfLoaded)) return NO;
-    SGDJGesture *g = captureIn(self.owner,table,[table indexPathForRowAtPoint:[gesture locationInView:table]]);
+    if (!sDJActive || fabs(velocity.x) <= fabs(velocity.y) || queueInEdit(self.queueController.viewIfLoaded)) return NO;
+    SGDJGesture *g = captureIn(self.queueController,table,[table indexPathForRowAtPoint:[gesture locationInView:table]]);
     if (!g || g.physical) return NO;
     self.row = g;
     return YES;
@@ -1042,7 +1063,7 @@ static void presentSource(UIViewController *owner) {
             [table addGestureRecognizer:pan];
             objc_setAssociatedObject(table,&kSwipe,pan,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        pan.owner = owner;
+        pan.queueController = owner;
     }
 }
 %hook _TtC14Queue_ViewImpl19QueueViewController

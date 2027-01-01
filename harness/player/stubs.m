@@ -6,7 +6,6 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "Shared/Lyrics/Lyrics.h"
-#import "Shared/LyricsSources/LyricsSources.h"
 #import "Headers/SPTPlayer.h"
 #import "Shared/Player/PlayerState.h"
 #import "../prefs/last-track-account.h"
@@ -22,6 +21,7 @@
 
 // No Spotify audio unit in the UI mock.
 static NSUInteger spectrumReaders;
+void SGAutoMixBestMix(void) {}
 NSNotificationName const SGDJQueueDidChangeNotification = @"fixture.djQueue";
 SGDJPlayableSnapshot *SGDJQueuePlayableSnapshot(void) { return nil; }
 BOOL SGDJQueueSelectOccurrence(SGDJPlayableSnapshot *snapshot, NSUInteger index) { return NO; }
@@ -75,11 +75,15 @@ UIImage *SGRAccentTintedImage(UIImage *image, UIColor *override) { return image;
 void SGRAccentSetLayerOverride(CALayer *layer, UIColor *override) {}
 // NowPlayingBar.x: no now playing bar follows the tab bar here.
 void SGRNowPlayingBarFollowTabBar(void) {}
+void SGRNowPlayingBarSliderLaidOut(UISlider *slider) {}
 void SGRPresentLyricsStyleSheet(UIViewController *owner) {}
 BOOL SGRPageFullCover(NSString *key) { return NO; }
 __weak UIView *sgr_hiddenBarProgress;
 UIView *SGRInlineGlassSource(CGFloat *shift) { return nil; }
 void SGRRestoreInlineGlass(void) {}
+UIVisualEffectView *SGRLookCarryPlate(UIView *glass) { return nil; }
+void SGRLookShapePlate(UIView *copy, CGFloat radius) {}
+void SGRLookDrawCard(UIView *card, UIGraphicsImageRendererContext *picture) { [card.layer renderInContext:picture.CGContext]; }
 BOOL SGRAppTurns(void) { return NO; }
 void SGRAppPlaceUnderPlayer(void) {}
 
@@ -170,6 +174,7 @@ void SGRHarnessSetTrack(NSString *uri, NSString *imageURI, BOOL paused) {
     SPTPlayerTrack *track = [SPTPlayerTrack new];
     [track setValue:uri forKey:@"URI"];
     NSMutableDictionary *metadata = [@{@"title": uri} mutableCopy];
+    if ([uri isEqual:@"spotify:track:nativePreview"]) metadata[@"has_lyrics"] = @"true";
     BOOL settings = [NSProcessInfo.processInfo.environment[@"HARNESS_SCENARIO"] isEqualToString:@"settings"];
     if (settings && [uri isEqualToString:@"spotify:track:harnessA"]) metadata[@"title"] = @"Loose Canon";
     [track setValue:metadata[@"title"] forKey:@"trackTitle"];
@@ -279,8 +284,6 @@ NSString *SGLyricsCreditFor(NSString *trackID) { return @"the harness"; }
 BOOL SGLyricsCreditRequired(NSString *credit) { return NO; }
 NSArray *SGLyricsCreditLinks(NSString *text) { return nil; }
 void SGLyricsOpenCreditLinks(NSArray *links, UIView *from) {}
-void SGSpotifyJSON(NSString *path, void (^done)(id json, NSInteger status)) { if (done) done(nil, 0); }
-SGLyricsQuery *SGLyricsQueryFor(NSString *trackID) { return nil; }
 
 #pragma mark - Shared/Lyrics/KaraokeSource.x
 
@@ -430,7 +433,9 @@ UIImage *SGLocalFileFallbackCover(SPTPlayerTrack *track, BOOL *isMetadata) {
 
 // The lyrics source chain and its settings page (LyricsSources.m): no provider is asked here, the
 // harness feeds SGRKaraokeView its lines itself.
-#import "Shared/SpotifyMetadata/SGSpotifyMetadata.h"
+#import "Shared/LyricsSources/LyricsSources.h"
+NSInteger SGLyricsSpotifyHas(NSString *trackID) { return -1; }
+BOOL SGLyricsFetching(NSString *trackID) { return NO; }
 NSNotificationName const SGLyricsSourceChosenNotification = @"spotifyglass.lyricsSourceChosen";
 NSNotificationName const SGLyricsDidReloadNotification = @"harness.lyricsDidReload";
 NSNotificationName const SGLyricsOffsetsDidChangeNotification = @"harness.lyricsOffsetsDidChange";
@@ -592,6 +597,12 @@ void SGAudioSetOutputReader(SGAudioOutputReader reader) {
 #import "Shared/Sing/Sing.h"
 #import "Core/SGPrefs.h"
 NSString *const SGSingChangedNotification = @"harness.singChanged";
+static BOOL stageSounds;
+BOOL SGStageSounds(void) { return stageSounds; }
+void SGRHarnessStageSounds(BOOL active) {
+    stageSounds = active;
+    [NSNotificationCenter.defaultCenter postNotificationName:SGSingChangedNotification object:nil];
+}
 NSString *const SGSingButtonDidChangeNotification = @"harness.singButtonDidChange";
 BOOL SGSingButtonShown(void) { return SGFlag(SGKeySingButton, NO); }
 SGSingState SGSingCurrentState(void) { return SGSingStateUnavailable; }

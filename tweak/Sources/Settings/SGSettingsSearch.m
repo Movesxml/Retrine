@@ -7,19 +7,9 @@
 
 static char kSearchKey;
 
-// Counters, badges, imported files and search history don't change which settings are indexed.
-static NSDictionary<NSString *, id> *retrinePrefsSnapshot(void) {
-    NSString *domain = NSBundle.mainBundle.bundleIdentifier;
-    NSDictionary *source = domain ? [NSUserDefaults.standardUserDefaults persistentDomainForName:domain] : nil;
-    if (!source) source = NSUserDefaults.standardUserDefaults.dictionaryRepresentation;
-    NSMutableDictionary<NSString *, id> *prefs = [NSMutableDictionary dictionary];
-    [source enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, BOOL *stop) {
-        if (![key hasPrefix:@"spotifyglass."] || [key isEqualToString:SGKeySearchRecents] ||
-            [key isEqualToString:@"spotifyglass.adblock.counts"] || [key isEqualToString:@"spotifyglass.privacy.counts"] ||
-            [key isEqualToString:SGKeySeenNew] || [key isEqualToString:@"spotifyglass.localfiles.imported"]) return;
-        prefs[key] = value;
-    }];
-    return prefs;
+// Defaults notify on the writing thread, possibly before SGInt's memo has been invalidated.
+static id storedAccent(void) {
+    return [NSUserDefaults.standardUserDefaults objectForKey:SGRedesignedUI() ? SGRKeyAccent : SGKeyAccent] ?: NSNull.null;
 }
 
 static const CGFloat kBarHeight = 48, kBarGap = 8, kCloseGap = 10, kBarWidest = 480;
@@ -30,6 +20,7 @@ static char kCapsulePane, kClosePane;
 @property (nonatomic, strong, readonly) UITextField *field;
 @property (nonatomic, strong, readonly) UIButton *close;
 @property (nonatomic) BOOL active;
+- (void)restyle;
 @end
 
 @implementation SGModSearchBar {
@@ -39,16 +30,11 @@ static char kCapsulePane, kClosePane;
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    self.overrideUserInterfaceStyle = SGPageColors.style ?: UIUserInterfaceStyleDark;
     _capsule = [UIView new];
     [self addSubview:_capsule];
     _field = [UITextField new];
     _field.font = SGCappedFont(SGSearchFont(), 24);
     _field.adjustsFontForContentSizeCategory = YES;
-    _field.textColor = SGPagePrimary();
-    _field.tintColor = SGGreen();
-    _field.attributedPlaceholder = [[NSAttributedString alloc] initWithString:SGL(@"settings.search.placeholder", @"Search")
-        attributes:@{NSForegroundColorAttributeName: SGGrey()}];
     _field.autocorrectionType = UITextAutocorrectionTypeNo;
     _field.autocapitalizationType = UITextAutocapitalizationTypeNone;
     _field.clearButtonMode = UITextFieldViewModeWhileEditing;
@@ -57,17 +43,26 @@ static char kCapsulePane, kClosePane;
     _field.accessibilityIdentifier = @"retrine.settings.search.field";
     // Beside the field rather than its leftView, which stays on the left in a right-to-left layout.
     _icon = SGSymbolView(@"magnifyingglass", 17, UIImageSymbolWeightMedium, 20);
-    _icon.tintColor = SGPagePrimary();
     [_capsule addSubview:_icon];
     [_capsule addSubview:_field];
     _close = [UIButton buttonWithType:UIButtonTypeSystem];
     [_close setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
-    _close.tintColor = SGPagePrimary();
     _close.accessibilityLabel = SGL(@"settings.search.close", @"Close settings search");
     _close.accessibilityIdentifier = @"retrine.settings.search.close";
     _close.alpha = 0;
     [self addSubview:_close];
+    [self restyle];
     return self;
+}
+
+- (void)restyle {
+    self.overrideUserInterfaceStyle = _field.overrideUserInterfaceStyle = SGPageColors.style ?: UIUserInterfaceStyleDark;
+    _icon.tintColor = _field.textColor = _close.tintColor = SGPagePrimary();
+    _field.tintColor = SGGreen();
+    _field.attributedPlaceholder = [[NSAttributedString alloc] initWithString:SGL(@"settings.search.placeholder", @"Search")
+        attributes:@{NSForegroundColorAttributeName: SGGrey()}];
+    _field.keyboardAppearance = SGPageKeyboard();
+    [self setNeedsLayout];
 }
 
 - (void)setActive:(BOOL)active {
@@ -89,18 +84,18 @@ static char kCapsulePane, kClosePane;
     if (still) [UIView performWithoutAnimation:^{ [self setNeedsLayout]; [self layoutIfNeeded]; }];
 }
 
-static void dress(UIView *host, const void *pane) {
+static UIView *dress(UIView *host, const void *pane) {
     CGFloat radius = kBarHeight / 2;
-    UIView *glass = SGGlassFor(host, pane);
-    glass.overrideUserInterfaceStyle = SGPageColors.style ?: UIUserInterfaceStyleDark;
+    UIView *glass = SGFloatingGlass(host, pane);
     glass.frame = host.bounds;
     SGShapeGlass(glass, radius, YES);
     BOOL solid = UIAccessibilityIsReduceTransparencyEnabled();
     glass.hidden = solid;
-    host.backgroundColor = solid ? UIColor.systemGray5Color : nil;
+    host.backgroundColor = solid ? UIColor.systemGray5Color : SGFloatingFill();
     host.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.2].CGColor;   // or it is one with the cards under it
     host.layer.borderWidth = solid ? 1 : 0;
     host.layer.cornerRadius = radius;
+    return glass;
 }
 
 - (void)layoutSubviews {
@@ -114,15 +109,15 @@ static void dress(UIView *host, const void *pane) {
     _field.frame = CGRectMake(rtl ? end : text, 0, MAX(1, inside - text - end), kBarHeight);
     _close.bounds = CGRectMake(0, 0, kBarHeight, kBarHeight);   // its transform is the animation's
     _close.center = CGPointMake(rtl ? kBarHeight / 2 : width - kBarHeight / 2, kBarHeight / 2);
-    dress(_capsule, &kCapsulePane);
+    dress(_capsule, &kCapsulePane).accessibilityIdentifier = @"retrine.settings.search.glass";
     dress(_close, &kClosePane);
-    SGGlassFor(_capsule, &kCapsulePane).accessibilityIdentifier = @"retrine.settings.search.glass";
 }
 
 @end
 
 @interface SGSettingsResults () <UITextFieldDelegate>
 @property (nonatomic, weak) SGModPage *owner;
+@property (atomic, strong) id idleAccent;   // nil while the index needs change notifications
 @end
 
 @implementation SGSettingsResults {
@@ -134,6 +129,7 @@ static void dress(UIView *host, const void *pane) {
     NSString *_shownQuery;              // the query the table was last scrolled to the top for
     NSArray<SGSettingsHit *> *_hits;
     NSArray<SGSettingsHit *> *_recents;   // the recent places the rows read so far hold
+    UIView *_noneRoom;   // the table's background, whose size is the table's
     UILabel *_none;
     __weak UIButton *_clear;
     id _defaultsObserver;
@@ -148,10 +144,13 @@ static void dress(UIView *host, const void *pane) {
     if (!(self = [super initWithStyle:UITableViewStyleInsetGrouped])) return nil;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(styleSearch:) name:SGPageThemeDidChange object:nil];
     __weak typeof(self) weakSelf = self;
-    _defaultsObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil
+    self.idleAccent = storedAccent();
+    _defaultsObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:NSUserDefaults.standardUserDefaults queue:nil
         usingBlock:^(NSNotification *note) {
             __strong SGSettingsResults *strongSelf = weakSelf;
             if (!strongSelf) return;
+            id accent = strongSelf.idleAccent;
+            if (accent && [accent isEqual:storedAccent()]) return;
             if (atomic_exchange_explicit(&strongSelf->_defaultsCheckPending, true, memory_order_acq_rel)) return;
             dispatch_async(dispatch_get_main_queue(), ^{
                 [weakSelf handleDefaultsChanged];
@@ -181,37 +180,28 @@ static void dress(UIView *host, const void *pane) {
 }
 
 - (void)styleSearch:(NSNotification *)note {
-    UIColor *accent = SGGreen();
-    _bar.overrideUserInterfaceStyle = SGPageColors.style ?: UIUserInterfaceStyleDark;
-    _bar.field.overrideUserInterfaceStyle = _bar.overrideUserInterfaceStyle;
-    _bar.field.textColor = _bar.close.tintColor = SGPagePrimary();
-    _bar.field.tintColor = accent;
-    _bar.field.keyboardAppearance = SGPageKeyboard();
-    [_bar setNeedsLayout];
+    [_bar restyle];
     SGDressTable(self.tableView);
     self.overrideUserInterfaceStyle = _bar.overrideUserInterfaceStyle;
     [self.tableView reloadData];
-    _clear.tintColor = accent;
+    _clear.tintColor = SGGreen();
     _none.textColor = SGGrey();
 }
 
 - (void)handleDefaultsChanged {
     atomic_store_explicit(&_defaultsCheckPending, false, memory_order_release);
+    if (!_index || !self.keysUp) {
+        _prefsDirty = _index != nil;
+        self.idleAccent = storedAccent();
+    } else {
+        [self readChangedPages];
+    }
     if (![_bar.field.tintColor isEqual:SGGreen()]) [self styleSearch:nil];
-    if (!_index) return;
-    NSDictionary<NSString *, id> *current = retrinePrefsSnapshot();
-    if ([current isEqualToDictionary:_prefsSnapshot]) return;
-    _prefsSnapshot = current;
-    if (self.keysUp) [self readPages];
-    else _prefsDirty = YES;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    if (_prefsDirty && _index) {
-        _prefsDirty = NO;
-        [self readPages];
-    }
+    if (_prefsDirty) [self readChangedPages];
 }
 
 // The field is showing its results, over its page.
@@ -226,6 +216,9 @@ static void dress(UIView *host, const void *pane) {
     _none.text = SGL(@"settings.search.none", @"No Results");
     _none.textColor = SGGrey();
     _none.textAlignment = NSTextAlignmentCenter;
+    _none.numberOfLines = 0;
+    _noneRoom = [UIView new];
+    [_noneRoom addSubview:_none];
 }
 
 - (UITextField *)field { return _bar.field; }
@@ -235,12 +228,8 @@ static void dress(UIView *host, const void *pane) {
     _query = [query copy];
     // A field nobody typed in reads the pages only when it has stored places to find among them; a typed query
     // matches the pages read before it as they are, and the pages still to be read join them.
-    if ((!_index || _prefsDirty) && (query.length || SGSearchRecents().count)) {
-        _prefsDirty = NO;
-        [self readPages];
-    } else {
-        [self showResults];
-    }
+    if ((!_index || _prefsDirty) && (query.length || SGSearchRecents().count) && [self readChangedPages]) return;
+    [self showResults];
 }
 
 #pragma mark - the table
@@ -289,6 +278,14 @@ static void dress(UIView *host, const void *pane) {
     if (width <= 0) return;
     CGRect frame = CGRectMake(x, room.height - [self liftOver:_floatingRoom] - kBarHeight, width, kBarHeight);
     if (!CGRectEqualToRect(_bar.frame, frame)) _bar.frame = frame;
+    [self placeNone];
+}
+
+// In the middle of what the field, and the keyboard under it, leave of the results.
+- (void)placeNone {
+    if (!self.tableView.backgroundView || !_bar.superview) return;
+    CGRect bar = [_bar.superview convertRect:_bar.frame toView:self.tableView], bounds = self.tableView.bounds;
+    _none.frame = CGRectMake(0, 0, bounds.size.width, MAX(0, CGRectGetMinY(bar) - CGRectGetMinY(bounds)));
 }
 
 // Over the page rather than in it, as the restart bar is: a table scrolls a focused field in it above the keyboard, and
@@ -337,8 +334,8 @@ static void dress(UIView *host, const void *pane) {
     _barsRoom = SGBarBottomInsetForView(table, &_floatingRoom);
     UITableView *results = self.tableView;
     if (self.active) {
-        // The results are a sibling, not the navigation controller's scroll view, so UIKit can give them no top inset.
-        results.frame = UIEdgeInsetsInsetRect(table.frame, UIEdgeInsetsMake(table.adjustedContentInset.top, 0, 0, 0));
+        CGRect page = [table convertRect:table.bounds toView:results.superview];
+        results.frame = UIEdgeInsetsInsetRect(page, UIEdgeInsetsMake(table.adjustedContentInset.top, 0, 0, 0));
         SGFitPageColumn(self);
         results.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentAlways;
         table = results;
@@ -379,7 +376,9 @@ static void dress(UIView *host, const void *pane) {
     _bar.active = active;
     UITableView *table = self.owner.tableView;
     if (active) {
-        [table.superview insertSubview:self.tableView aboveSubview:table];
+        // A pop can discard the page's temporary container after the field has already taken focus.
+        if (_bar.superview) [_bar.superview insertSubview:self.tableView belowSubview:_bar];
+        else [table.superview insertSubview:self.tableView aboveSubview:table];
         table.accessibilityElementsHidden = YES;
     } else {
         [_bar.field resignFirstResponder];
@@ -389,6 +388,7 @@ static void dress(UIView *host, const void *pane) {
         table.accessibilityElementsHidden = NO;
         [_index stop];
         _index = nil;
+        self.idleAccent = storedAccent();
         _shownQuery = nil;
         _prefsSnapshot = nil;
         _prefsDirty = NO;
@@ -411,20 +411,39 @@ static void dress(UIView *host, const void *pane) {
 
 #pragma mark - reading the pages
 
+// Counters, badges, imported files and search history don't change which settings are indexed.
+- (NSDictionary<NSString *, id> *)retrinePrefsSnapshot {
+    NSString *domain = NSBundle.mainBundle.bundleIdentifier;
+    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+    NSDictionary *source = domain ? [store persistentDomainForName:domain] : store.dictionaryRepresentation;
+    NSMutableDictionary<NSString *, id> *prefs = [NSMutableDictionary dictionary];
+    [source enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, BOOL *stop) {
+        if (![key hasPrefix:@"spotifyglass."] || [key isEqualToString:SGKeySearchRecents] ||
+            [key isEqualToString:@"spotifyglass.adblock.counts"] || [key isEqualToString:@"spotifyglass.privacy.counts"] ||
+            [key isEqualToString:SGKeySeenNew] || [key isEqualToString:@"spotifyglass.localfiles.imported"]) return;
+        prefs[key] = value;
+    }];
+    return prefs;
+}
+
 // The pages are read again from the page itself, which is what a changed setting needs: a row whose switch was
 // flipped elsewhere comes or goes. What is read stays shown while it is read again.
-- (void)readPages {
+- (BOOL)readChangedPages {
+    self.idleAccent = nil;
+    _prefsDirty = NO;
+    NSDictionary *current = [self retrinePrefsSnapshot];
+    if ([current isEqualToDictionary:_prefsSnapshot]) return NO;
+    _prefsSnapshot = current;
     [_index stop];
     _reloadScheduled = NO;
     _reloadToken++;
-    _prefsDirty = NO;
-    _prefsSnapshot = retrinePrefsSnapshot();
     _index = [SGSettingsIndex new];
     __weak typeof(self) weakSelf = self;
     _index.grew = ^{ [weakSelf scheduleShowResults]; };
     [_index startWithRoot:self.owner];
     [self showResults];
     [_index scheduleStep];
+    return YES;
 }
 
 // Coalesce intermediate index steps so opening search does not reload the table on every page pass,
@@ -465,7 +484,7 @@ static void dress(UIView *host, const void *pane) {
         nextRecents = [_index recentHits] ?: @[];
     }
     // "No Results" only once every page has been read: before that, the rows a later pass brings are still coming.
-    UIView *nextBackground = _query.length && !nextHits.count && !_index.running ? _none : nil;
+    UIView *nextBackground = _query.length && !nextHits.count && !_index.running ? _noneRoom : nil;
     if (!newQuery && [_hits isEqualToArray:nextHits] && [_recents isEqualToArray:nextRecents]
         && self.tableView.backgroundView == nextBackground) {
         return;
@@ -473,6 +492,7 @@ static void dress(UIView *host, const void *pane) {
     _hits = nextHits;
     _recents = nextRecents;
     self.tableView.backgroundView = nextBackground;
+    [self placeNone];
     [self.tableView reloadData];
     // A new query reads from its best match down; a pass that adds to the same one leaves the page where it is.
     if (newQuery) self.tableView.contentOffset = CGPointMake(0, -self.tableView.adjustedContentInset.top);

@@ -44,8 +44,7 @@ static const NSUInteger kSectionCount = sizeof(kSections) / sizeof(kSections[0])
 // row or their artist line when they show, the notes under the tracks when they go there, then the sections under
 // the tracks while they are kept, each headed by its switch's name; over them the back button and the ⋯, and the
 // track's ⋯ menu with its plays while they go there.
-static SGRPagePreview *albumPreview(NSDictionary<NSString *, NSString *> *names) {
-    SGRPagePreview *card = [[SGRPagePreview alloc] initWithLabel:SGL(@"settings.album.preview.a11y", @"Preview of an album")];
+static void buildAlbum(SGRPagePreview *card, NSDictionary<NSString *, NSString *> *names) {
     SGRPreviewHeader *header = SGRPreviewAddHeader(card, kCover, @"livephoto", @"shuffle", @"plus");
     SGRDiscView *disc = [SGRDiscView new];
     disc.covered = YES;
@@ -55,6 +54,8 @@ static SGRPagePreview *albumPreview(NSDictionary<NSString *, NSString *> *names)
     UIView *notesUnderPlay = SGRPreviewAddParagraph(card, kNoteLines);
     SGRPreviewTracks *tracks = SGRPreviewAddTracks(card, kTracks, NO, 0);
     UIView *notesUnderTracks = SGRPreviewAddParagraph(card, kNoteLines);
+    UIView *recommendations = SGRPreviewAddShelf(card, names[SGRKeyAlbumRecommendations], kCover + 1, SGRPreviewTilesSquare);
+    recommendations.accessibilityLabel = names[SGRKeyAlbumRecommendations];
     notesUnderPlay.accessibilityLabel = notesUnderTracks.accessibilityLabel = names[SGRKeyAlbumNotesPlace];
     NSMutableArray<UIView *> *sections = [NSMutableArray array];
     for (NSUInteger i = 0; i < kSectionCount; i++) {
@@ -82,6 +83,8 @@ static SGRPagePreview *albumPreview(NSDictionary<NSString *, NSString *> *names)
         state[SGRKeyAlbumPlayCountsPlace] = @(SGRAlbumPlayCountsWhere());
         state[SGRKeyAlbumPlayCountsSource] = @(SGRAlbumUsesSpotifyCounts());
         state[SGRKeyAlbumHideTrackArtists] = @(SGEnabled(SGRKeyAlbumHideTrackArtists));
+        state[SGRKeyAlbumNeutralPlayingTrack] = @(SGFlag(SGRKeyAlbumNeutralPlayingTrack, NO));
+        state[SGRKeyAlbumRecommendations] = @(SGHidden(SGRKeyAlbumRecommendations));
         for (NSUInteger i = 0; i < kSectionCount; i++) state[kSections[i].key] = @(SGEnabled(kSections[i].key));
         return state;
     };
@@ -108,20 +111,30 @@ static SGRPagePreview *albumPreview(NSDictionary<NSString *, NSString *> *names)
         [preview setPart:notesUnderTracks shown:notes == SGRAlbumNotesUnderTracks];
         SGRAlbumPlayCountsPlace counts = [state[SGRKeyAlbumPlayCountsPlace] integerValue];
         BOOL artists = ![state[SGRKeyAlbumHideTrackArtists] boolValue];
-        if ((tracks.trailing != nil) != (counts == SGRAlbumPlayCountsInRow) || tracks.showsArtists != artists) [preview revealPart:tracks.part];
+        BOOL neutral = [state[SGRKeyAlbumNeutralPlayingTrack] boolValue];
+        if ((tracks.trailing != nil) != (counts == SGRAlbumPlayCountsInRow) || tracks.showsArtists != artists ||
+            tracks.neutralPlaying != neutral) [preview revealPart:tracks.part];
         NSMutableArray *shownPlays = [NSMutableArray array];
         for (NSUInteger i = 0; i < kTracks; i++) [shownPlays addObject:[state[SGRKeyAlbumPlayCountsSource] boolValue]
             ? SGRAlbumSpotifyPlaysText(@(kPlays[i])) : SGRAlbumPlaysText(kPlays[i])];
         tracks.trailing = counts == SGRAlbumPlayCountsInRow ? shownPlays : nil;
         [menu setRow:0 word:shownPlays.firstObject];
         tracks.showsArtists = artists;
+        tracks.neutralPlaying = neutral;
         tracks.part.accessibilityLabel = counts == SGRAlbumPlayCountsInRow ? names[SGRKeyAlbumPlayCountsPlace] : nil;
         [preview setPart:menu.overlay shown:counts == SGRAlbumPlayCountsInMenu];
+        BOOL recommend = [state[SGRKeyAlbumRecommendations] boolValue];
+        [preview setPart:recommendations shown:recommend];
         [sections enumerateObjectsUsingBlock:^(UIView *section, NSUInteger i, BOOL *stop) {
-            [preview setPart:section shown:![state[kSections[i].key] boolValue]];
+            BOOL replaced = recommend && [kSections[i].key isEqual:SGRKeyAlbumHideYouMightLike];
+            [preview setPart:section shown:!replaced && ![state[kSections[i].key] boolValue]];
         }];
     };
-    return card;
+}
+
+static SGRPagePreview *albumPreview(NSDictionary<NSString *, NSString *> *names) {
+    return [[SGRPagePreview alloc] initWithLabel:SGL(@"settings.album.preview.a11y", @"Preview of an album")
+                                           build:^(SGRPagePreview *card) { buildAlbum(card, names); }];
 }
 
 static SGModRow *drawn(SGModRow *row, SGRMiniature kind) {
@@ -183,6 +196,9 @@ UIViewController *SGRAlbumSettingsPage(void) {
         SGL(@"settings.album.track_artists.subtitle", @"Even when it is the album's own"), SGRKeyAlbumHideTrackArtists);
     SGSearchKeywords(trackArtists, SGL(@"settings.album.hide_track_artists.title", @"Repeated track artists"));
     NSArray<SGModRow *> *underTracks = @[
+        SGOptionRow(SGL(@"settings.album.recommendations", @"Album recommendations"),
+                    SGL(@"settings.album.recommendations.subtitle", @"Show albums and EPs instead of Spotify’s suggestions."),
+                    SGRKeyAlbumRecommendations),
         SGHiddenAtFirstRow(SGL(@"settings.album.hide.more_by_artist.title", @"More by the artist"), nil, SGRKeyAlbumHideMoreBy),
         SGHiddenAtFirstRow(SGL(@"settings.album.hide.related_videos.title", @"Related music videos"), nil, SGRKeyAlbumHideVideos),
         SGHiddenAtFirstRow(SGL(@"settings.album.hide.concerts.title", @"Concerts"), nil, SGRKeyAlbumHideConcerts),
@@ -199,6 +215,12 @@ UIViewController *SGRAlbumSettingsPage(void) {
     SGModRow *countdown = SGSwitchRow(SGL(@"settings.album.countdown", @"Countdown to album release"), nil, SGRKeyAlbumCountdown);
     countdown.changed = ^(BOOL on) {
         [NSNotificationCenter.defaultCenter postNotificationName:SGRReleasePresentationDidChange object:nil];
+    };
+    SGModRow *neutralPlaying = SGOptionRow(SGL(@"settings.album.neutral_playing_track.title", @"Neutral playing track"),
+        SGL(@"settings.album.neutral_playing_track.subtitle", @"Highlights the playing song's row without the accent color or playing bars"),
+        SGRKeyAlbumNeutralPlayingTrack);
+    neutralPlaying.changed = ^(BOOL on) {
+        [NSNotificationCenter.defaultCenter postNotificationName:SGRAlbumNeutralPlayingTrackDidChangeNotification object:nil];
     };
 
     return SGRPagePreviewPage(SGL(@"settings.album.title", @"Albums"), albumPreview(names), SGRestartNote, @[
@@ -234,7 +256,9 @@ UIViewController *SGRAlbumSettingsPage(void) {
         SGNotedSection(SGL(@"settings.album.tracks.header", @"Tracks"), @[
             SGAppliesAtOnce(SGAlbumSearchRow()),
             SGAppliesAtOnce(SGAlbumSearchButtonRow()),
+            SGAppliesAtOnce(SGAlbumSearchBadgesRow()),
             drawn(SGOptionRow(SGL(@"settings.album.track_numbers", @"Track numbers"), nil, SGRKeyAlbumTrackNumbers), SGRMiniatureTrackNumbers),
+            SGAppliesAtOnce(neutralPlaying),
             drawn(SGAppliesAtOnce(plays), SGRMiniaturePlayCounts), SGAppliesAtOnce(source), trackArtists],
                        SGL(@"settings.album.play_counts.sources_note", @"Your plays uses Listening stats on this phone, matched by album and track names. Spotify plays uses Spotify's track metadata and may be unavailable.")),
         SGNotedSection(SGL(@"settings.album.under_tracks", @"Under an album's tracks"), underTracks,

@@ -1,9 +1,10 @@
-// The Presets and Headphones pages the Audio effects page's first card opens. Both stay open after a pick,
+// The preset and headphone pages the Audio effects page's first card opens. They stay open after a pick,
 // so one preset or one headphone after another can be heard before going back.
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Core/SGCore.h"
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
+#import "Shared/SpotifyMetadata/SGSpotifyAlbumIdentity.h"
 #import "AudioEffectsPage.h"
 #import "AudioEffectsPresets.h"
 
@@ -87,6 +88,12 @@ enum { kSaveRow, kImportRow, kActionRows };
                           "A preset names the impulse response, DDC or Liveprog file it uses without carrying it, so send that file along.")]);
     self.tableView.tableFooterView = _footer;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outputsChanged) name:SGAutoEqOutputsChangedNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(trackChanged) name:SGDSPTrackPresetsChangedNotification object:nil];
+}
+
+- (void)trackChanged {
+    _picked = nil;
+    [self.tableView reloadData];
 }
 
 - (void)viewWillLayoutSubviews {
@@ -145,12 +152,10 @@ enum { kSaveRow, kImportRow, kActionRows };
     UITableViewCell *cell = SGDequeueCell(table, @"preset");
     if (path.section == 2) {
         if (path.row == kImportRow) {
-            SGFillCell(cell, SGL(@"settings.audioeffects.presets.import.title", @"Import preset file…"), SGL(@"settings.audioeffects.presets.import.subtitle", @"A preset someone shared, from Files"), nil, @"tray.and.arrow.down");
+            SGFillActionCell(cell, SGL(@"settings.audioeffects.presets.import.title", @"Import preset file…"), SGL(@"settings.audioeffects.presets.import.subtitle", @"A preset someone shared, from Files"), NO);
         } else {
             SGFillActionCell(cell, SGL(@"settings.audioeffects.presets.savecurrent.title", @"Save current settings…"), SGL(@"settings.audioeffects.presets.savecurrent.subtitle", @"Every effect as it is now, under a name"), NO);
         }
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        cell.accessibilityTraits = UIAccessibilityTraitButton;
         return cell;
     }
     if (path.section == 1 && !_mine.count) {
@@ -378,9 +383,8 @@ UIViewController *SGDSPPresetsPage(void) {
 @interface SGDSPHeadphoneList : SGPage <UISearchBarDelegate>
 @end
 
-// The glass search field can extend past the bar's bounds.
-static const CGFloat kFormGap = 16;
-static const CGFloat kFormHeight = 32;
+static const CGFloat kFormGap = 10;
+static const CGFloat kFormHeight = 44;   // a touch target; more where the type needs it
 
 typedef NS_ENUM(NSInteger, SGDSPHeadphoneSection) {
     SGDSPHeadphoneOutput,       // Use for <output>, while an output is known and no search is on
@@ -402,7 +406,9 @@ enum { kUseRow, kPresetRow, kOutputRows };
     NSString *_applying;         // the path being downloaded
     NSArray<NSDictionary<NSString *, id> *> *_remembered;
     UISearchBar *_search;
+    NSArray<NSString *> *_forms;
     UISegmentedControl *_formControl;
+    NSLayoutConstraint *_searchHeight, *_formHeight;
     SGAutoEqForm _form;          // All each time the page opens: it is not kept
     UIView *_searchHeader, *_header, *_footer;
     BOOL _searching;             // the field in use, so only the list shows under it
@@ -429,23 +435,24 @@ enum { kUseRow, kPresetRow, kOutputRows };
     _search.translatesAutoresizingMaskIntoConstraints = NO;
     [_searchHeader addSubview:_search];
     // The form filter, in the order of SGAutoEqForm.
-    _formControl = [[UISegmentedControl alloc] initWithItems:@[
+    _forms = @[
         SGL(@"settings.audioeffects.headphones.form.all", @"All"), SGL(@"settings.audioeffects.headphones.form.inear", @"In-ear"),
-        SGL(@"settings.audioeffects.headphones.form.overear", @"Over-ear"), SGL(@"settings.audioeffects.headphones.form.earbuds", @"Earbuds")]];
+        SGL(@"settings.audioeffects.headphones.form.overear", @"Over-ear"), SGL(@"settings.audioeffects.headphones.form.earbuds", @"Earbuds")];
+    _formControl = [[UISegmentedControl alloc] initWithItems:_forms];
     _formControl.selectedSegmentIndex = _form;
-    _formControl.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _formControl.translatesAutoresizingMaskIntoConstraints = NO;
     [_formControl addTarget:self action:@selector(formChanged) forControlEvents:UIControlEventValueChanged];
     [_searchHeader addSubview:_formControl];
+    _searchHeight = [_search.heightAnchor constraintEqualToConstant:SGSearchBarHeight(_search)];
+    _formHeight = [_formControl.heightAnchor constraintEqualToConstant:kFormHeight];
     [NSLayoutConstraint activateConstraints:@[
         [_search.leadingAnchor constraintEqualToAnchor:_searchHeader.leadingAnchor constant:-8],
         [_search.trailingAnchor constraintEqualToAnchor:_searchHeader.trailingAnchor constant:8],
         [_search.topAnchor constraintEqualToAnchor:_searchHeader.topAnchor constant:SGSectionGap],
-        [_search.heightAnchor constraintEqualToConstant:SGSearchBarHeight()],
+        _searchHeight, _formHeight,
         [_formControl.leadingAnchor constraintEqualToAnchor:_searchHeader.leadingAnchor],
         [_formControl.trailingAnchor constraintEqualToAnchor:_searchHeader.trailingAnchor],
         [_formControl.topAnchor constraintEqualToAnchor:_search.bottomAnchor constant:kFormGap],
-        [_formControl.heightAnchor constraintEqualToConstant:kFormHeight],
     ]];
     _header = SGNote(SGL(@"settings.audioeffects.headphones.header", @"Corrections that make your headphones sound neutral, measured by AutoEq. Picking one turns Audio effects and the Graphic EQ on with it."));
     table.tableHeaderView = _header;
@@ -455,6 +462,7 @@ enum { kUseRow, kPresetRow, kOutputRows };
     [self.refreshControl addTarget:self action:@selector(refresh) forControlEvents:UIControlEventValueChanged];
     _remembered = SGAutoEqRememberedOutputs();
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outputsChanged) name:SGAutoEqOutputsChangedNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outputsChanged) name:SGDSPTrackPresetsChangedNotification object:nil];
     [self load:NO];
 }
 
@@ -475,6 +483,13 @@ enum { kUseRow, kPresetRow, kOutputRows };
     [super viewWillLayoutSubviews];
     SGFitNote(self.tableView, _header, 24, 0);
     SGFitNote(self.tableView, _footer, 8, 24);
+    _searchHeight.constant = SGSearchBarHeight(_search);
+    _formHeight.constant = MAX(kFormHeight, SGFitSegments(_formControl, self.cardWidth));
+}
+
+- (CGFloat)cardWidth {
+    UIEdgeInsets margins = self.tableView.layoutMargins;
+    return self.tableView.bounds.size.width - margins.left - margins.right;
 }
 
 - (void)viewDidLayoutSubviews {
@@ -568,7 +583,7 @@ enum { kUseRow, kPresetRow, kOutputRows };
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
-    if (section == SGDSPHeadphoneSearch) return SGSectionGap + SGSearchBarHeight() + kFormGap + kFormHeight;
+    if (section == SGDSPHeadphoneSearch) return SGSectionGap + SGSearchBarHeight(_search) + kFormGap + MAX(kFormHeight, SGSegmentsHeight(_forms, self.cardWidth));
     if ([self tableView:table numberOfRowsInSection:section] == 0) return CGFLOAT_MIN;
     return section == SGDSPHeadphoneRemembered ? SGSectionHeaderHeight() : SGSectionGap;
 }
@@ -597,38 +612,27 @@ static NSString *outputPresetTitle(id selection) {
     return selection ? SGDSPFactoryPresetWithID(selection[@"factory"]).title : nil;
 }
 
-static UIAction *presetAction(id selection, NSString *title, id current) {
+static UIAction *presetAction(id selection, NSString *title, id current, void (^choose)(id)) {
     UIAction *action = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *sender) {
-        SGAutoEqSetOutputPreset(selection);
+        choose(selection);
     }];
     action.state = SGAutoEqSamePreset(selection, current) ? UIMenuElementStateOn : UIMenuElementStateOff;
     return action;
 }
 
-- (UIButton *)presetButton {
-    id current = SGAutoEqOutputPreset(SGAutoEqOutputUID());
+static void presetButton(UITableView *table, UITableViewCell *cell, id current, void (^choose)(id)) {
     NSString *none = SGL(@"settings.audioeffects.headphones.none", @"None");
-    NSMutableArray *items = [NSMutableArray arrayWithObject:presetAction(nil, none, current)];
+    NSMutableArray *items = [NSMutableArray arrayWithObject:presetAction(nil, none, current, choose)];
     NSMutableArray *factory = [NSMutableArray array], *mine = [NSMutableArray array];
     for (SGDSPFactoryPreset *preset in SGDSPFactoryPresets())
-        [factory addObject:presetAction(@{@"factory": preset.identifier}, preset.title, current)];
+        [factory addObject:presetAction(@{@"factory": preset.identifier}, preset.title, current, choose)];
     for (NSString *name in userPresetNames())
-        [mine addObject:presetAction(name, userPresetTitle(name), current)];
+        [mine addObject:presetAction(name, userPresetTitle(name), current, choose)];
     [items addObject:[UIMenu menuWithTitle:SGL(@"settings.audioeffects.output.factory", @"Factory") image:nil identifier:nil options:UIMenuOptionsDisplayInline children:factory]];
     if (mine.count)
         [items addObject:[UIMenu menuWithTitle:SGL(@"settings.audioeffects.output.yours", @"Your presets") image:nil identifier:nil options:UIMenuOptionsDisplayInline children:mine]];
-    UIButtonConfiguration *configuration = [UIButtonConfiguration plainButtonConfiguration];
-    configuration.title = outputPresetTitle(current) ?: none;
-    configuration.baseForegroundColor = SGGrey();
-    configuration.image = [UIImage systemImageNamed:@"chevron.up.chevron.down"];
-    configuration.imagePlacement = NSDirectionalRectEdgeTrailing;
-    configuration.imagePadding = 6;
-    UIButton *button = [UIButton buttonWithConfiguration:configuration primaryAction:nil];
-    button.menu = [UIMenu menuWithChildren:items];
-    button.showsMenuAsPrimaryAction = YES;
-    button.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    [button sizeToFit];
-    return button;
+    NSString *title = ((UIListContentConfiguration *)cell.contentConfiguration).text, *value = outputPresetTitle(current) ?: none;
+    SGEndWithMenu(cell, SGMenuButton(title, value, SGValueGoesUnder(table, cell, value, SGMenuEnd, NO), items), value);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
@@ -639,7 +643,7 @@ static UIAction *presetAction(id selection, NSString *title, id current) {
         SGFillCell(cell, SGL(@"settings.audioeffects.preset.title", @"Preset"),
                    [NSString stringWithFormat:SGL(@"settings.audioeffects.headphones.preset.subtitle.format", @"Applied while %@ plays"), SGAutoEqOutputName()], nil, nil);
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        cell.accessoryView = [self presetButton];
+        presetButton(table, cell, SGAutoEqOutputPreset(SGAutoEqOutputUID()), ^(id pick) { SGAutoEqSetOutputPreset(pick); });
         cell.accessibilityTraits = UIAccessibilityTraitNone;
         return cell;
     }
@@ -758,4 +762,195 @@ UIViewController *SGDSPHeadphonesPage(void) {
 NSString *SGDSPHeadphoneSummary(void) {
     NSString *path = SGDSPString(SGKeyDSPGraphicEqHeadphone);
     return path.length && SGDSPSwitch(SGKeyDSPGraphicEq) ? SGAutoEqNameOf(path) : SGL(@"settings.audioeffects.headphones.none", @"None");
+}
+
+#pragma mark - per-track presets
+
+NSString *SGDSPTrackPresetSummary(void) {
+    if (!SGDSPAutoSwitch()) return SGL(@"common.off", @"Off");
+    NSDictionary *active = [NSUserDefaults.standardUserDefaults dictionaryForKey:SGKeyDSPTrackBaseline];
+    return outputPresetTitle(active[@"preset"]) ?: SGL(@"common.on", @"On");
+}
+
+enum { kSwitch, kPlaying, kGenres, kTracks, kTrackSections };
+
+@interface SGDSPTrackPresetList : SGPage
+@end
+
+@implementation SGDSPTrackPresetList {
+    NSDictionary *_current, *_rules;
+    NSArray<NSString *> *_genres;
+    NSArray<NSDictionary *> *_tracks;
+    NSString *_draft;
+    UIView *_footer;
+}
+
+- (instancetype)init {
+    if (!(self = [super initWithStyle:UITableViewStyleInsetGrouped])) return nil;
+    self.title = SGL(@"settings.audioeffects.tracks.title", @"Per-track presets");
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    _footer = SGNote(SGL(@"settings.audioeffects.tracks.footer", @"A track preset takes priority over a genre rule, then your output preset, then your current settings. Genres are matched when available. When a preset ends, your previous settings return unless you changed them."));
+    self.tableView.tableFooterView = _footer;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:SGDSPTrackPresetsChangedNotification object:nil];
+    [self reload];
+}
+
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    SGFitNote(self.tableView, _footer, 8, 24);
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    SGInsetForBars(self.tableView);
+}
+
+- (void)reload {
+    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+    _rules = [store dictionaryForKey:SGKeyDSPGenrePresets];
+    _genres = [_rules.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+    NSDictionary *saved = [store dictionaryForKey:SGKeyDSPTrackPresets];
+    NSMutableArray *tracks = [NSMutableArray array];
+    for (NSString *uri in saved) {
+        NSMutableDictionary *track = [saved[uri] mutableCopy];
+        track[@"uri"] = uri;
+        [tracks addObject:track];
+    }
+    _tracks = [tracks sortedArrayUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"title" ascending:YES selector:@selector(localizedStandardCompare:)]]];
+    NSMutableDictionary *current = [SGDSPPlayingTrack() mutableCopy];
+    if (current) current[@"preset"] = saved[current[@"uri"]][@"preset"];
+    _current = current;
+    [self.tableView reloadData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table {
+    return kTrackSections;
+}
+
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+    if (section == kPlaying) return _current ? 1 + (NSInteger)[_current[@"genres"] count] : 0;
+    if (section == kGenres) return (NSInteger)_genres.count + 1;
+    if (section == kTracks) return MAX(1, (NSInteger)_tracks.count);
+    return 1;
+}
+
+- (UIView *)tableView:(UITableView *)table viewForHeaderInSection:(NSInteger)section {
+    if (section == kPlaying && _current) return SGSectionHeader(table, SGL(@"radio.now_playing", @"Now playing"));
+    if (section == kGenres) return SGSectionHeader(table, SGL(@"settings.audioeffects.tracks.genres", @"Genre rules"));
+    if (section == kTracks) return SGSectionHeader(table, SGL(@"settings.audioeffects.tracks.saved", @"Track presets"));
+    return nil;
+}
+
+- (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
+    if (section == kPlaying && !_current) return CGFLOAT_MIN;
+    return section == kSwitch ? SGSectionGap : SGSectionHeaderHeight();
+}
+
+- (void)toggled:(UISwitch *)toggle {
+    SGDSPSetAutoSwitch(toggle.on);
+}
+
+- (void)chooseGenre:(NSString *)genre {
+    NSString *tag = SGDSPGenreTag(genre);
+    if (!tag) {
+        SGPresentInformation(self, self.title, SGL(@"settings.audioeffects.tracks.invalid", @"Enter one genre tag, up to 80 characters."));
+        return;
+    }
+    _draft = _rules[tag] ? nil : tag;
+    [self.tableView reloadData];
+    NSInteger row = _draft ? (NSInteger)_genres.count : (NSInteger)[_genres indexOfObject:tag];
+    [self.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:kGenres] atScrollPosition:UITableViewScrollPositionMiddle animated:YES];
+}
+
+- (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [table deselectRowAtIndexPath:path animated:YES];
+    if (path.section != kGenres || path.row != (NSInteger)_genres.count) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"settings.audioeffects.tracks.add", @"Add genre rule…")
+        message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = SGL(@"settings.audioeffects.tracks.tag", @"Custom genre tag");
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    }];
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"settings.audioeffects.tracks.custom", @"Use custom tag") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *text = weakAlert.textFields.firstObject.text;
+        SGDSPAfterImportDialog(self, weakAlert, ^{ [self chooseGenre:text]; });
+    }]];
+    for (NSArray *pair in @[@[@"pop", SGL(@"radio.pop", @"Pop")], @[@"rock", SGL(@"radio.rock", @"Rock")],
+                            @[@"jazz", SGL(@"radio.jazz", @"Jazz")], @[@"classical", SGL(@"radio.classical", @"Classical")],
+                            @[@"podcast", SGL(@"settings.audioeffects.eq.choice.podcast", @"Podcast")]]) {
+        [alert addAction:[UIAlertAction actionWithTitle:pair[1] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [self chooseGenre:pair[0]];
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"common.cancel", @"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell = SGDequeueCell(table, @"assignment");
+    cell.accessibilityTraits = UIAccessibilityTraitNone;
+    if (path.section == kSwitch) {
+        SGFillCell(cell, SGL(@"settings.audioeffects.tracks.auto", @"Switch automatically"), nil, nil, nil);
+        UISwitch *toggle = [UISwitch new];
+        toggle.onTintColor = SGAccentFill();
+        toggle.on = SGDSPAutoSwitch();
+        [toggle addTarget:self action:@selector(toggled:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        return cell;
+    }
+    if (path.section == kTracks && !_tracks.count) {
+        SGFillCell(cell, SGL(@"settings.audioeffects.presets.nonesaved", @"None saved yet"), nil, SGGrey(), nil);
+        return cell;
+    }
+    BOOL adding = path.section == kGenres && path.row == (NSInteger)_genres.count;
+    if (adding && !_draft) {
+        SGFillActionCell(cell, SGL(@"settings.audioeffects.tracks.add", @"Add genre rule…"), nil, NO);
+        return cell;
+    }
+    BOOL now = path.section == kPlaying;
+    NSDictionary *track = path.section == kTracks ? _tracks[path.row] : now && !path.row ? _current : nil;
+    NSString *genre = nil;
+    if (track) {
+        NSString *detail = track[@"artist"];
+        if (!now && [track[@"uri"] isEqual:_current[@"uri"]])
+            detail = [NSString stringWithFormat:SGL(@"settings.audioeffects.headphones.playingnow.format", @"%@ · playing now"), detail];
+        SGFillCell(cell, track[@"title"], detail, nil, nil);
+        if (!SGSpotifyValidURI(track[@"uri"], @"track")) return cell;
+    } else {
+        genre = now ? _current[@"genres"][path.row - 1] : adding ? _draft : _genres[path.row];
+        SGFillCell(cell, genre, adding ? SGL(@"settings.audioeffects.tracks.choose", @"Choose a preset") : nil, nil, nil);
+    }
+    __weak typeof(self) weak = self;
+    presetButton(table, cell, track ? track[@"preset"] : _rules[genre], ^(id pick) {
+        SGDSPTrackPresetList *self = weak;
+        if (!self) return;
+        if (adding) self->_draft = nil;
+        if (!(track ? SGDSPSetTrackPreset(track, pick) : SGDSPSetGenrePreset(genre, pick)))
+            SGPresentInformation(self, self.title, SGL(@"settings.audioeffects.tracks.failed", @"Could not save this rule. Check the preset name or remove an old rule."));
+    });
+    return cell;
+}
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)table trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
+    NSDictionary *track = path.section == kTracks && _tracks.count ? _tracks[path.row] : nil;
+    NSString *genre = path.section == kGenres && path.row < (NSInteger)_genres.count ? _genres[path.row] : nil;
+    if (!track && !genre) return nil;
+    UIContextualAction *remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:SGL(@"common.remove", @"Remove")
+        handler:^(UIContextualAction *action, UIView *view, void (^done)(BOOL)) {
+            done(track ? SGDSPSetTrackPreset(track, nil) : SGDSPSetGenrePreset(genre, nil));
+        }];
+    remove.image = [UIImage systemImageNamed:@"trash"];
+    return [UISwipeActionsConfiguration configurationWithActions:@[remove]];
+}
+
+@end
+
+UIViewController *SGDSPTrackPresetsPage(void) {
+    return [SGDSPTrackPresetList new];
 }

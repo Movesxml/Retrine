@@ -19,7 +19,7 @@
 #import "Shared/Player/PlayerVoice.h"
 #import "Shared/LyricsPiP/LyricsPiPOverlay.h"
 #import "Shared/Player/DJQueue.h"
-#import "Shared/AnimatedArtwork/SGAlbumCovers.h"
+#import "Shared/Player/SGPlayingArtwork.h"
 #import "Shared/AutoMix/AutoMix.h"
 #import "Shared/AutoMix/AutoMixPreview.h"
 #import "Shared/AlbumQueue/AlbumQueueNotice.h"
@@ -320,7 +320,9 @@ static NSString *blendInto(SPTPlayerTrack *next) {
 #import "Redesigned/Player/PlayerQueueViews.inc"
 
 @class SGRQueueTrackCell;
-@interface SGRPlayerQueueController : UITableViewController <SGPlayerStateObserver, SGAutoplayObserver>
+@interface SGRPlayerQueueController : UITableViewController <SGPlayerStateObserver, SGAutoplayObserver, UIGestureRecognizerDelegate>
+- (void)forgetSwipeCell:(SGRQueueTrackCell *)cell;
+- (void)commitRowSwipe;
 - (void)bindMotionCell:(SGRQueueTrackCell *)cell;
 // In the two column player's side column, or the Music app's page in the player, rather than a sheet: nothing to close.
 @property (nonatomic) BOOL embedded;
@@ -370,6 +372,11 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
 @end
 
 @implementation SGRPlayerQueueController {
+    __weak SGRQueueTrackCell *_touchedRow, *_swipedRow;
+    UIAction *_swipeAction;
+    CGPoint _swipeOrigin;
+    CGFloat _startOffset;
+    BOOL _commitSwipe;
     NSArray<SPTPlayerTrack *> *_tracks;
     SPTPlayerTrack *_current;
     NSArray *_signature;
@@ -443,6 +450,7 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
     NSUInteger _returnGeneration;
 
     NSDictionary<NSIndexPath *, SGRQueueArtwork *> *_descriptors;
+    BOOL _hasAlbumFrames;
     // Share pixels by source and size, never by the URI of the song that requested them.
     NSCache<NSArray *, UIImage *> *_covers;
     NSMutableDictionary<NSArray *, SGRQueueCoverRequest *> *_coming;
@@ -470,6 +478,7 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
 
     // Only the Music page holds an editable snapshot, and only until the next state fallback or edit.
     id _snapshot;
+    BOOL _lastQueueWritable;
     id _reportPlayer, _dragPlayer;
     NSArray *_reportedKey, *_completedKey;
     BOOL _fetching;
@@ -480,6 +489,7 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
     __weak UISwitch *_autoplaySwitch;
     NSMutableDictionary<NSString *, SGRQueueMeta *> *_meta;
     NSMutableSet<NSString *> *_askedMeta;
+    NSMutableSet<NSString *> *_pendingMeta;
     SGQueueEditor *_editor;
     BOOL _fromEditor;
 }
@@ -545,6 +555,14 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
         // The Music app's grips on the songs to come: the table stays in editing mode, rows still picked with a tap.
         table.allowsSelectionDuringEditing = YES;
         table.editing = YES;
+        // Editing keeps the grips live but disables UIKit's row swipe actions.
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(swipeRow:)];
+        pan.maximumNumberOfTouches = 1;
+        pan.delegate = self;
+        [table addGestureRecognizer:pan];
+        [table.panGestureRecognizer requireGestureRecognizerToFail:pan];
+        __weak typeof(self) owner = self;
+        ((SGRQueueTableView *)table).beforeReload = ^{ [owner resetSwipe]; };
     }
     [self installSearch];
     _empty = [UILabel new];
@@ -560,7 +578,11 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
     if (!self.embedded) _upNext.title.textColor = SGRStockSecondary();
     [_upNext.blend setInk:_upNext.title.textColor];
     _covers = [NSCache new];
+    _covers.countLimit = kMaxRows + kHistoryRows + 1;
+    _covers.totalCostLimit = 5 * 1024 * 1024; // One complete queue of 48 pt RGBA thumbnails at 3x.
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(coversChanged:) name:SGAlbumCoverChanged object:nil];
+    _hasAlbumFrames = SGImageFramingHasAlbums();
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(coversChanged:) name:SGImageFramingDidChange object:nil];
     _coming = [NSMutableDictionary dictionary];
     self.tableView.accessibilityIdentifier = @"retrine.queue";
     SPTPlayerState *state = SGPlayerState();
@@ -575,6 +597,8 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
     [center addObserver:self selector:@selector(djQueueChanged) name:SGDJQueueDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(refreshBadgeStyle) name:SGRExplicitBadgeDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(suspendQueue) name:UIApplicationWillResignActiveNotification object:nil];
+    [center addObserver:self selector:@selector(trimCovers) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(trimCovers) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     [center addObserver:self selector:@selector(syncVisibleQueue) name:UIApplicationDidBecomeActiveNotification object:nil];
 }
 
@@ -630,6 +654,7 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
 }
 
 - (void)suspendQueue {
+    [self resetSwipe];
     if (_reordering) {
         [self finishReordering:SGRQueueDragDisappear];
         return;
@@ -666,6 +691,7 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
     if (_reportedKey && !_fetching && ![_reportedKey isEqual:_completedKey]) _needsSync = YES;
     if (_needsSync) [self takeState:SGPlayerState()];
     [self followAutoplay];
+    [self presentPendingMetadata];
     [self repaintVisibleArtwork];
 }
 
@@ -703,6 +729,7 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    [self resetSwipe];
     if (_reordering) _disappeared = YES;
     [self finishReordering:SGRQueueDragDisappear];
 }
@@ -856,11 +883,16 @@ typedef NS_ENUM(NSUInteger, SGRQueueDragFinish) {
         if (_autoplay == SGAutoplayOff) _autoplayWasOff = YES;
     }
     NSArray *signature = [self signature];
+    NSArray *previousMatches = _query.length ? [_groups valueForKey:@"tracks"] : nil;
     // Rebuilt every time, so the rows hold the very objects Spotify reported last (a move hands them back).
     _groups = _musicStyle ? [self musicGroups] : [self sheetGroups];
-    if (_query.length) [self filterGroups];
+    if (_query.length) {
+        [self filterGroups];
+        if (![previousMatches isEqual:[_groups valueForKey:@"tracks"]]) _signature = nil;
+    }
     [self reconcileArtwork:SGPlayerState() repaint:[_signature isEqual:signature]];
     if (![_signature isEqual:signature]) {
+        _pendingMeta = nil;
         _signature = signature;
         _empty.text = _query.length ? SGL(@"settings.player.queue.no_matches", @"No matching tracks.")
             : _musicStyle ? SGL(@"settings.player.queue.empty_music", @"No songs are in the queue.")
@@ -907,6 +939,13 @@ static char kCellBadgeKey;
     return uri.length ? _meta[uri].title : nil;
 }
 
+- (NSString *)artistForTrack:(SPTPlayerTrack *)track {
+    if (track.artistName.length) return track.artistName;
+    NSString *uri = SGURIString(track.URI);
+    NSString *show = isEpisodeURI(uri) ? episodeShowName(track) : nil;
+    return show ?: (uri.length ? _meta[uri].artist : nil);
+}
+
 - (void)setTitleIn:(UIListContentConfiguration *)content cell:(UITableViewCell *)cell track:(SPTPlayerTrack *)track shown:(SGRExplicitBadgeStyle)shown {
     NSAttributedString *marked = markedTitle(track, content.textProperties.font, shown, content.secondaryTextProperties.color);
     if (marked) content.attributedText = marked;
@@ -916,7 +955,9 @@ static char kCellBadgeKey;
 
 - (NSArray *)signature {
     return @[_query ?: @"", @(SGRExplicitBadgeStyleNow()), @(_showsHistory), _showsHistory ? signatureOf(_history) : @[], signatureOf(_current ? @[_current] : @[]),
-             signatureOf(_tracks), _musicStyle ? [self sourcesOf:_tracks] : @[], @(_musicStyle && (_optimisticMove || queueEditable(_snapshot, _reportPlayer))),
+             signatureOf(_tracks), _musicStyle ? [self sourcesOf:_tracks] : @[], @([self canEditQueue]),
+             // The Clear queue heading needs a writable snapshot even while the editor keeps the grips live.
+             @(_snapshot && _lastQueueWritable),
              _musicStyle ? @(_autoplay) : @0, _musicStyle ? @(_autoplayWasOff) : @NO];
 }
 
@@ -1133,6 +1174,7 @@ static NSString *playingFrom(NSArray<SPTPlayerTrack *> *run) {
     _pendingMove = nil;
     if (_musicStyle) {
         _snapshot = queue;
+        _lastQueueWritable = queueEditable(queue, _reportPlayer);
         [self releaseSubmission];
     }
     [self noteHistory:queue.prevTracks current:queue.track];
@@ -1179,6 +1221,11 @@ static UIViewController *topIn(UIView *from);
     [self followAutoplay];
 }
 
+- (void)showAutoplay:(BOOL)on {
+    [_autoplaySwitch setOn:on animated:YES];
+    if (_pinnedHeading.onAutoplay) [_pinnedHeading.autoplaySwitch.control setOn:on animated:YES];
+}
+
 - (void)followAutoplay {
     if (!_musicStyle || ![self queueIsVisible]) return;
     SGAutoplay now = [self autoplayHere];
@@ -1187,8 +1234,8 @@ static UIViewController *topIn(UIView *from);
     _autoplay = now;
     if (now == SGAutoplayOff) _autoplayWasOff = YES;
     BOOL needsReload = (now == SGAutoplayUnavailable) != (before == SGAutoplayUnavailable);
-    if (!needsReload && _autoplaySwitch) {
-        [_autoplaySwitch setOn:now == SGAutoplayOn animated:YES];
+    if (!needsReload && (_autoplaySwitch || _pinnedHeading.onAutoplay)) {
+        [self showAutoplay:now == SGAutoplayOn];
         _signature = [self signature];
     } else if (!_heldShow) {
         [self presentGroupsRestoring:nil];
@@ -1196,11 +1243,12 @@ static UIViewController *topIn(UIView *from);
 }
 
 - (void)setAutoplay:(BOOL)on {
+    [self showAutoplay:on];
     __weak typeof(self) weakSelf = self;
     SGSetAutoplay(on, ^(SGAutoplayChange change) {
+        [weakSelf followAutoplay];
         if (change == SGAutoplaySaved) return;
-        typeof(self) strongSelf = weakSelf;
-        if (strongSelf) [strongSelf->_autoplaySwitch setOn:SGAutoplayNow() == SGAutoplayOn animated:YES];
+        [weakSelf showAutoplay:SGAutoplayNow() == SGAutoplayOn];
         BOOL refused = change == SGAutoplayRefused;
         [SGAlbumQueueNotice showIn:nil
                              title:refused ? SGL(@"settings.player.queue.autoplay.refused", @"Could not change Autoplay")
@@ -1208,6 +1256,22 @@ static UIViewController *topIn(UIView *from);
                             detail:refused ? nil : SGL(@"settings.player.queue.autoplay.revert_detail", @"It can change back later.")
                             symbol:@"exclamationmark.circle"];
     });
+}
+
+- (void)presentPendingMetadata {
+    if (!_pendingMeta.count || _reordering || _returning || _finishingDrop || ![self queueIsVisible]) return;
+    if (_query.length) [self presentGroupsRestoring:[self readingPositionFor:_current]];
+    else [self reconcileArtwork:SGPlayerState() repaint:NO];
+    if (!_pendingMeta.count) return;
+    UITableView *table = self.tableView;
+    for (NSIndexPath *path in table.indexPathsForVisibleRows) {
+        SPTPlayerTrack *track = [self trackAt:path];
+        if (![_pendingMeta containsObject:SGURIString(track.URI)]) continue;
+        UITableViewCell *cell = [table cellForRowAtIndexPath:path];
+        [self refreshTextIn:cell track:track];
+        [self repaintCell:cell atPath:path];
+    }
+    _pendingMeta = nil;
 }
 
 - (void)requestMetaForTrack:(SPTPlayerTrack *)track {
@@ -1225,19 +1289,22 @@ static UIViewController *topIn(UIView *from);
     NSString *type = episode ? @"Episode" : @"Track";
     __weak typeof(self) weakSelf = self;
     SGSpotifyMetadataRequest(SGSpotifyExtendedMetadataPath, SGSpotifyExtensionRequest(@[uri], @[@(kind)]), ^(NSData *data, NSInteger status, NSError *error) {
-        if (status != 200 || !data.length) return;
         __block SGRQueueMeta *found = nil;
-        SGSpotifyVisitEntities(data, [NSSet setWithObject:uri], kind, type, ^BOOL(NSString *entityURI, NSArray<SGPBField *> *message) {
-            found = episode ? episodeMetaIn(message) : songMetaIn(message);
-            return YES;
-        });
-        if (!found) return;
+        if (!error && status == 200 && data.length) {
+            SGSpotifyVisitEntities(data, [NSSet setWithObject:uri], kind, type, ^BOOL(NSString *entityURI, NSArray<SGPBField *> *message) {
+                found = episode ? episodeMetaIn(message) : songMetaIn(message);
+                return YES;
+            });
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) strongSelf = weakSelf;
             if (!strongSelf) return;
+            [strongSelf->_askedMeta removeObject:uri];
+            if (!found) return;
             strongSelf->_meta[uri] = found;
-            [strongSelf reconcileArtwork:SGPlayerState() repaint:NO];
-            if (strongSelf.isViewLoaded) [strongSelf.tableView reloadData];
+            if (!strongSelf->_pendingMeta) strongSelf->_pendingMeta = [NSMutableSet set];
+            [strongSelf->_pendingMeta addObject:uri];
+            [strongSelf presentPendingMetadata];
         });
     });
 }
@@ -1253,7 +1320,7 @@ static UIViewController *topIn(UIView *from);
     __weak typeof(self) weakSelf = self;
     _editor = [[SGQueueEditor alloc] initWithPlayer:bridge changed:^{
         typeof(self) strongSelf = weakSelf;
-        if (!strongSelf || strongSelf->_displayedDJ || strongSelf->_fromEditor) return;
+        if (!strongSelf || strongSelf->_djOwned || strongSelf->_fromEditor) return;
         NSArray<SGQueueEntry *> *entries = strongSelf->_editor.entries;
         NSMutableArray<SPTPlayerTrack *> *next = [NSMutableArray arrayWithCapacity:entries.count];
         for (SGQueueEntry *entry in entries) [next addObject:entry.track];
@@ -1261,6 +1328,14 @@ static UIViewController *topIn(UIView *from);
         [strongSelf showTracks:next past:strongSelf->_past current:strongSelf->_current dj:nil];
         strongSelf->_fromEditor = NO;
     }];
+    _editor.busyChangedWithoutEntries = ^{
+        typeof(self) list = weakSelf;
+        if (![list queueIsVisible] || !list->_musicStyle || list->_snapshot || list->_djOwned || list->_heldShow) return;
+        // The displayed report can already include an add that the editor hasn't read yet.
+        list->_fromEditor = YES;
+        [list showTracks:list->_tracks past:list->_past current:list->_current dj:nil];
+        list->_fromEditor = NO;
+    };
     return _editor;
 }
 
@@ -1303,7 +1378,10 @@ static UIViewController *topIn(UIView *from);
 }
 
 - (BOOL)canEditQueue {
-    return _musicStyle && !_displayedDJ && (_editor.busy || _optimisticMove || queueEditable(_snapshot, _reportPlayer));
+    if (!_musicStyle || _djOwned) return NO;
+    if (_snapshot) return queueEditable(_snapshot, _reportPlayer);
+    // An add also keeps the editor busy, even on a player that cannot write the queue.
+    return _optimisticMove || (_reportedKey && _editor.busy && _lastQueueWritable);
 }
 
 - (void)clearQueuedTracks {
@@ -1347,7 +1425,12 @@ static UIViewController *topIn(UIView *from);
                                 symbol:added ? @"text.line.last.and.arrowtriangle.forward" : @"exclamationmark.circle"];
         });
     };
-    [[self editor] add:fresh done:report];
+    if (_musicStyle && ![[self liveQueuePlayer] respondsToSelector:@selector(fetchQueue:on:)]) {
+        // The state-only list has no snapshot to edit or competing writes to serialize.
+        [[SGRQueueEditBridge new] add:fresh done:report];
+    } else {
+        [[self editor] add:fresh done:report];
+    }
 }
 
 - (void)shareTrackURL:(NSURL *)url from:(UIView *)source {
@@ -1373,6 +1456,8 @@ static UIViewController *topIn(UIView *from);
     dispatch_async(dispatch_get_main_queue(), present);
 }
 
+#import "Redesigned/Player/PlayerQueueSwipe.inc"
+
 - (NSArray<NSArray<UIAction *> *> *)menuGroupsForTrack:(SPTPlayerTrack *)track group:(SGRQueueGroup *)group row:(NSInteger)row sourceView:(UIView *)source {
     NSString *uri = SGURIString(track.URI);
     BOOL song = [uri hasPrefix:@"spotify:track:"], episode = isEpisodeURI(uri);
@@ -1384,14 +1469,11 @@ static UIViewController *topIn(UIView *from);
     UIAction *(^item)(NSString *, NSString *, dispatch_block_t) = ^UIAction *(NSString *title, NSString *symbol, dispatch_block_t then) {
         return [UIAction actionWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil handler:^(UIAction *action) { then(); }];
     };
-    NSString *(^now)(void) = group.upcoming ? [self keyLaterForTrack:track group:group row:row] : nil;
     NSMutableArray<UIAction *> *order = [NSMutableArray array], *places = [NSMutableArray array];
-    if (group.history && (song || episode)) {
-        [order addObject:item(SGL(@"settings.player.queue.add", @"Add to Queue"), @"text.line.last.and.arrowtriangle.forward", ^{
-            [weakSelf addTrackToQueue:track];
-        })];
-    }
+    UIAction *add = [self queueActionForTrack:track group:group row:row leading:YES];
+    if (add) [order addObject:add];
     if (group.upcoming && row > 0 && editable) {
+        NSString *(^now)(void) = [self keyLaterForTrack:track group:group row:row];
         [order addObject:item(SGL(@"settings.player.queue.move_top", @"Move to Top"), @"arrow.up.to.line", ^{
             [weakSelf moveKeyToTop:now()];
         })];
@@ -1426,13 +1508,8 @@ static UIViewController *topIn(UIView *from);
     NSMutableArray<NSArray<UIAction *> *> *groups = [NSMutableArray array];
     if (order.count) [groups addObject:order];
     if (places.count) [groups addObject:places];
-    if (group.upcoming && editable) {
-        UIAction *remove = item(SGL(@"settings.player.queue.remove", @"Remove"), @"trash", ^{
-            [weakSelf removeKey:now()];
-        });
-        remove.attributes = UIMenuElementAttributesDestructive;
-        [groups addObject:@[remove]];
-    }
+    UIAction *remove = [self queueActionForTrack:track group:group row:row leading:NO];
+    if (remove) [groups addObject:@[remove]];
     return groups;
 }
 
@@ -1487,6 +1564,7 @@ static UIViewController *topIn(UIView *from);
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     [table deselectRowAtIndexPath:path animated:YES];
+    if (_swipedRow) { [self closeSwipe]; return; }
     SPTPlayerTrack *track = [self trackAt:path];
     SGRQueueGroup *group = [self groupAt:path.section];
     if (!track) return;

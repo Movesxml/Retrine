@@ -105,6 +105,8 @@ static NSUInteger lastIndexOf(NSArray<SPTPlayerTrack *> *tracks, SPTPlayerTrack 
     if (state != SGPlayerState() || _reordering) return;
     id source = SGPublishedPlayer();
     if (dj != _djOwned || _reportPlayer != source) {
+        [self resetSwipe];
+        _lastQueueWritable = NO;
         _pendingMove = nil;
         _reportPlayer = source;
         _djOwned = dj;
@@ -130,7 +132,7 @@ static NSUInteger lastIndexOf(NSArray<SPTPlayerTrack *> *tracks, SPTPlayerTrack 
             [self showPlayerState:state key:key];
             if (!_fetching && ![_completedKey isEqual:key]) [self refreshQueue];
         } else {
-            if (SGAlbumCoverHasStills()) [self reconcileArtwork:state repaint:YES];
+            if (SGAlbumCoverHasStills() || _hasAlbumFrames) [self reconcileArtwork:state repaint:YES];
             [self updateHistoryVisibility];
         }
         return;

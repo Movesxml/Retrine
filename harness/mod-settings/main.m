@@ -23,12 +23,15 @@
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "Core/SGPowerMode.h"
+#import "Core/SGVisualMode.h"
 #import "Settings/SGPage.h"
 #import "Settings/SGModPage.h"
 #import "Settings/SGPageStyle.h"
 #import <CoreText/SFNTLayoutTypes.h>
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
+#import "Shared/ArtistBlock/ArtistBlock.h"
 #import "Shared/Flags/Flags.h"
+#import "Shared/Player/AudioQuality.h"
 
 static BOOL hasDenserRows;
 SGFlagCatalog SGGetFlagCatalog(void) {
@@ -44,6 +47,9 @@ SGFlagCatalog SGGetFlagCatalog(void) {
 #import "App/Onboarding/Onboarding.h"
 #import "Redesigned/Kit/SGRLayout.h"
 #import "Redesigned/Kit/SGRAccent.h"
+#import "Redesigned/Home/Home.h"
+#import "Redesigned/Search/SearchKeyboard.h"
+#import "Redesigned/Home/SGRPageAmbient.h"
 #import "Redesigned/Kit/SGRGlass.h"
 #import "Shared/AutoMix/AutoMix.h"
 #import "Shared/VitrineDJ/VitrineDJ.h"
@@ -229,6 +235,9 @@ static NSUInteger searchPlacesChecks(void) {
         NSArray *jamPlace = @[look.boolValue ? @"page.player.redesigned" : @"page.player.native", SGKeyHideJam];
         check([[[index hitsForQuery:@"Jam"] valueForKey:@"place"] containsObject:jamPlace],
               @"Disable Jam is searchable under Player in either look");
+        NSArray *atmosPlace = @[jamPlace.firstObject, SGKeyPlayerStageAtmos];
+        check([[[index hitsForQuery:@"Dolby Atmos"] valueForKey:@"place"] containsObject:atmosPlace],
+              @"Dolby Atmos is searchable under Player in either look");
         NSArray *place = look.boolValue ? @[@"page.appearance.redesigned"] : @[@"page.appearance.native"];
         check([hits.firstObject.place isEqualToArray:place], @"the Appearance row's place names the stored look");
         NSString *venue = [NSString stringWithFormat:@"%@ %@", SGL(@"settings.main.sing.title", @"Karaoke"), SGL(@"settings.stage.venue", @"Venue")];
@@ -542,6 +551,72 @@ static const char *const kDrawerClass = "_TtC23SideDrawer_ListPageImplP33_EC2684
 static const char *const kSettingsClass = "_TtC21Settings_PlatformImpl26SettingsListViewController";
 static const char *const kDrawerController = "_TtC23SideDrawer_ListPageImpl18ListViewController";
 
+@interface HarnessBrowsePage : UIViewController
+@end
+@implementation HarnessBrowsePage
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    SGRSearchBrowseDidAppear(self);
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    SGRSearchBrowseWillDisappear(self);
+}
+@end
+
+static void checkSearchReturn(UIWindow *window) {
+    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+    id saved = [store objectForKey:SGRKeySearchOpensKeyboard];
+    SGSetEnabled(SGRKeySearchOpensKeyboard, YES);
+    UIViewController *original = window.rootViewController;
+    UIViewController *browse = [NSClassFromString(@"_TtC21Browse_BrowsePageImpl24BrowsePageViewController") new];
+    UIButton *field = [[UIButton alloc] initWithFrame:CGRectMake(20, 150, 250, 48)];
+    field.accessibilityIdentifier = @"SearchHeaderFind.SearchBar";
+    __block NSUInteger openings = 0;
+    [field addAction:[UIAction actionWithHandler:^(UIAction *action) {
+        openings++;
+    }] forControlEvents:UIControlEventPrimaryActionTriggered];
+    [browse.view addSubview:field];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:browse];
+    window.rootViewController = nav;
+    HARNESS_AWAIT(openings == 1);
+    for (NSString *route in @[@"direct", @"cancel", @"settings"]) {
+        NSUInteger before = openings;
+        if ([route isEqual:@"settings"])
+            [nav pushViewController:[NSClassFromString(@(kSettingsClass)) new] animated:NO];
+        SGOpenModSettings(nav.topViewController.view);
+        HARNESS_AWAIT([nav.topViewController.title isEqual:@"Retrine"] && nav.topViewController.viewIfLoaded.window && !nav.transitionCoordinator);
+        if ([route isEqual:@"cancel"]) {
+            // Cancelling an interactive Back makes Browse disappear again.
+            [browse viewWillDisappear:YES];
+            [nav.topViewController viewDidAppear:YES];
+        }
+        [nav popToRootViewControllerAnimated:NO];
+        HARNESS_AWAIT(openings == before + 1);
+    }
+    browse = [browse.class new];
+    [browse.view addSubview:field];
+    SGRResetSearchVisit(window);
+    window.rootViewController = browse;
+    HARNESS_AWAIT(openings == 5);
+    for (NSNumber *nested in @[@NO, @YES]) {
+        SGOpenModSettings(browse.view);
+        HARNESS_AWAIT(browse.presentedViewController.viewIfLoaded.window && !browse.presentedViewController.transitionCoordinator);
+        if (nested.boolValue) {
+            UINavigationController *sheet = (id)browse.presentedViewController;
+            SGModPage *child = [[SGModPage alloc] initWithTitle:@"Subsection" intro:nil sections:@[] footer:nil];
+            SGShowPage(sheet.topViewController, child);
+            HARNESS_AWAIT(sheet.topViewController == child && child.viewIfLoaded.window && !sheet.transitionCoordinator);
+            HARNESS_CHECK(openings == 6);
+        }
+        [browse dismissViewControllerAnimated:NO completion:nil];
+        HARNESS_AWAIT(openings == (nested.boolValue ? 7 : 6));
+    }
+    window.rootViewController = original;
+    [store setObject:saved forKey:SGRKeySearchOpensKeyboard];
+    SGPrefsChanged();
+}
+
 __attribute__((constructor(101))) static void harnessClasses(void) {
     if (![NSProcessInfo.processInfo.arguments containsObject:@"rows"]) return;
     BOOL redesign = [NSProcessInfo.processInfo.arguments containsObject:@"redesign"];
@@ -550,6 +625,51 @@ __attribute__((constructor(101))) static void harnessClasses(void) {
     objc_registerClassPair(objc_allocateClassPair(UIViewController.class, kDrawerController, 0));
     objc_registerClassPair(objc_allocateClassPair(UICollectionView.class, kDrawerClass, 0));
     objc_registerClassPair(objc_allocateClassPair(UIViewController.class, kSettingsClass, 0));
+    objc_registerClassPair(objc_allocateClassPair(HarnessBrowsePage.class, "_TtC21Browse_BrowsePageImpl24BrowsePageViewController", 0));
+}
+
+static void checkFlagSummary(void) {
+    UIViewController *home = [UIViewController new];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:home];
+    SGOpenModSettings(home.view);
+    SGModPage *page = (id)nav.topViewController;
+    SGModRow *flags = nil;
+    for (SGModSection *section in page.sections) for (SGModRow *row in section.rows)
+        if ([row.searchIdentifier isEqual:@"page.allflags"]) flags = row;
+    HARNESS_CHECK(flags.value);
+    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+    [store registerDefaults:@{@"spotifyglass.flag.registered": @YES}];
+    [page loadViewIfNeeded];
+    [page viewWillAppear:NO];
+    HARNESS_CHECK(!flags.value());
+    SGSetFlagOverride(@"fixture", @NO);
+    [page viewWillAppear:NO];
+    HARNESS_CHECK([flags.value() isEqual:@"1"]);
+    [store setBool:YES forKey:@"harness.unrelated"];
+    HARNESS_CHECK([flags.value() isEqual:@"1"]);
+    [store removeObjectForKey:@"harness.unrelated"];
+    [store removeObjectForKey:@"spotifyglass.flag.fixture"];
+    [page viewWillAppear:NO];
+    HARNESS_CHECK(!flags.value());
+}
+
+static void checkVisualRestart(void) {
+    SGModPage *appearance = (id)SGAppearancePage();
+    SGModRow *visual = nil;
+    for (SGModSection *section in appearance.sections) for (SGModRow *row in section.rows)
+        if ([row.searchIdentifier isEqual:SGKeyVisualMode]) visual = row;
+    HARNESS_CHECK(visual.page && SGRestartCount() == 0);
+    for (NSString *identifier in @[@"retrine.mode.1", @"retrine.mode.0"]) {
+        UIViewController *picker = visual.page();
+        UIControl *chip = (id)SGFirstView(picker.view, ^BOOL(UIView *v) {
+            return [v.accessibilityIdentifier isEqual:identifier];
+        });
+        HARNESS_CHECK(chip);
+        [chip sendActionsForControlEvents:UIControlEventTouchUpInside];
+        UIBarButtonItem *save = picker.navigationItem.rightBarButtonItem;
+        HARNESS_CHECK([UIApplication.sharedApplication sendAction:save.action to:save.target from:save forEvent:nil]);
+        HARNESS_CHECK(SGRestartCount() == ([identifier isEqual:@"retrine.mode.1"] ? 1 : 0));
+    }
 }
 
 // The `gated` page: a switch, ten rows of filler, then a headed and noted section whose twelve rows show only
@@ -610,13 +730,48 @@ static NSString *styleName(UIUserInterfaceStyle style) {
 }
 @end
 
+static void artistBlockRows(UINavigationController *nav) {
+    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+    id saved = [store objectForKey:SGKeyArtistBlock];
+    SGSetEnabled(SGKeyArtistBlock, NO);
+    UITableViewController *artists = (id)SGArtistBlockSettingsPage();
+    [nav pushViewController:artists animated:NO];
+    [nav.view layoutIfNeeded];
+    UITableView *table = artists.tableView;
+    for (NSInteger step = 0; step < 3; step++) {
+        [table layoutIfNeeded];
+        UITableViewCell *cell = [table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:2]];
+        [cell layoutIfNeeded];
+        UILabel *label = (id)SGFirstView(cell.contentView, ^BOOL(UIView *view) {
+            return [view isKindOfClass:UILabel.class] && ((UILabel *)view).text.length && !view.hidden;
+        });
+        UIButton *menu = (id)SGFirstView(cell, ^BOOL(UIView *view) {
+            return [view isKindOfClass:UIButton.class] && ((UIButton *)view).showsMenuAsPrimaryAction;
+        });
+        BOOL enabled = step == 1;
+        CGFloat alpha = enabled ? 1 : 0.4;
+        HARNESS_CHECK(label.window && menu.window && menu.menu && !menu.hidden);
+        HARNESS_CHECK(cell.userInteractionEnabled == enabled && menu.enabled == enabled);
+        HARNESS_CHECK(fabs(label.alpha * cell.contentView.alpha - alpha) < 0.001);
+        HARNESS_CHECK(fabs(menu.alpha - alpha) < 0.001);
+        UISwitch *toggle = (id)[table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]].accessoryView;
+        HARNESS_CHECK([toggle isKindOfClass:UISwitch.class] && toggle.on == enabled);
+        if (step == 2) break;
+        toggle.on = !enabled;
+        [toggle sendActionsForControlEvents:UIControlEventValueChanged];
+    }
+    [nav popViewControllerAnimated:NO];
+    [store setObject:saved forKey:SGKeyArtistBlock];
+    SGPrefsChanged();
+}
+
 static void rowChecks(SGModPage *root) {
     NSUInteger look = [root.sections indexOfObjectPassingTest:^BOOL(SGModSection *section, NSUInteger idx, BOOL *stop) {
         return [section.title isEqual:SGL(@"settings.main.look.header", @"Look & navigation")];
     }];
     HARNESS_CHECK(look != NSNotFound);
     NSArray<SGModRow *> *rows = root.sections[look].rows;
-    HARNESS_CHECK(rows.count == 5);
+    HARNESS_CHECK(rows.count == 6);
     SGModRow *power = nil;
     for (SGModRow *row in rows) {
         HARNESS_CHECK([row.tint isEqual:UIColor.systemIndigoColor]);
@@ -672,6 +827,7 @@ static void rowChecks(SGModPage *root) {
         HARNESS_CHECK(card.contextMenuInteractionEnabled && remove.actionHandler(remove));
     }
     HARNESS_CHECK(deleted == 1);
+    artistBlockRows(root.navigationController);
 }
 
 static void pageStyleChecks(void) {
@@ -937,9 +1093,27 @@ static void addBars(UIWindow *window) {
         dispatch_async(dispatch_get_main_queue(), ^{ SGCheckInformationAlerts(); });
         return YES;
     }
+#if SG_REMOTE_SETTINGS_TEST || SG_MUSIC_RECOGNITION_TEST
+    HarnessWhen(@"home attached to scene", ^BOOL {
+        return self.window.windowScene && home.viewIfLoaded.window && !self.nav.transitionCoordinator;
+    }, ^{
+        SGOpenModSettings(home.view);
+        HarnessWhen(@"Mod Settings push settled", ^BOOL {
+            return self.nav.topViewController.viewIfLoaded.window && !self.nav.transitionCoordinator;
+        }, ^{
+#if SG_MUSIC_RECOGNITION_TEST
+            extern void SGMusicSheetCheck(UINavigationController *nav);
+            SGMusicSheetCheck(self.nav);
+#else
+            extern int SGRemoteSettingsCheck(UINavigationController *nav);
+            exit(SGRemoteSettingsCheck(self.nav));
+#endif
+        });
+    });
+#else
     dispatch_async(dispatch_get_main_queue(), ^{ SGOpenModSettings(home.view); });
-
     [self play:actions index:0];
+#endif
     return YES;
 }
 
@@ -1089,6 +1263,9 @@ static void addBars(UIWindow *window) {
         [self runRainbow];
     } else if ([verb isEqualToString:@"gated"]) {
         [self.nav pushViewController:gatedPage() animated:NO];
+    } else if ([verb isEqualToString:@"preset"]) {
+        extern void SGCheckMusicPreset(UINavigationController *nav);
+        SGCheckMusicPreset(self.nav);
     } else if ([verb isEqualToString:@"row-checks"]) {
         rowChecks((SGModPage *)self.nav.topViewController);
     } else if ([verb isEqualToString:@"alerts"]) {
@@ -1156,12 +1333,22 @@ static void addBars(UIWindow *window) {
         BOOL redesigned = [NSProcessInfo.processInfo.arguments containsObject:@"redesign"];
         HARNESS_CHECK(SGRedesignedUI() == redesigned);
         UIViewController *side = [NSClassFromString(@(kDrawerController)) new];
+        side.traitOverrides.displayScale = 2;
+        SGSetEnabled(SGRKeyHomePlayingColour, YES);
+        SGSetEnabled(SGRKeyPageAmbient, YES);
         UIColor *grey = [UIColor colorWithWhite:31.0/255 alpha:1];
         side.view.backgroundColor = drawer.backgroundColor = grey;
-        [side.view addSubview:drawer];
+        UIView *container = [UIView new];
+        container.accessibilityIdentifier = @"SideDrawerView";
+        [container addSubview:drawer];
+        [side.view addSubview:container];
         [self.window addSubview:side.view];
         [side viewDidLayoutSubviews];
+        container.frame = side.view.bounds;
+        container.backgroundColor = [UIColor colorWithRed:31.0/255 green:31.0/255 blue:31.0/255 alpha:1];
+        [drawer setNeedsLayout];
         [drawer layoutIfNeeded];
+        HARNESS_CHECK(SGIsVisibleColor(container.layer.backgroundColor) == !redesigned);
         HARNESS_CHECK(count(drawer) == 1 && drawer.contentInset.top == 56);
         UIControl *entry = (id)SGFirstView(drawer, ^BOOL(UIView *v) { return SGClassIs(v.class, @"SGModSettingsRow"); });
         HARNESS_CHECK(entry && CGRectGetMinY(entry.frame) == -56);
@@ -1174,6 +1361,9 @@ static void addBars(UIWindow *window) {
         HARNESS_CHECK(glyph && CGRectGetMaxX(glyph.frame) == 374);
         UIView *first = entry.subviews.firstObject;
         if (redesigned) {
+            UIView *wash = side.view.subviews.firstObject;
+            HARNESS_CHECK([wash.layer isKindOfClass:CAGradientLayer.class] && ((CAGradientLayer *)wash.layer).colors.count == 2);
+            HARNESS_CHECK(!wash.hidden && wash.subviews.count == 1 && wash != drawer);
             HARNESS_CHECK([side.view.backgroundColor isEqual:UIColor.blackColor] && !SGIsVisibleColor(drawer.layer.backgroundColor));
             HARNESS_CHECK(SGRIsGlassShape(first) && CGPointEqualToPoint(first.center, glyph.center));
             CGFloat r, g, b;
@@ -1185,9 +1375,15 @@ static void addBars(UIWindow *window) {
             HARNESS_CHECK([side.view.backgroundColor isEqual:grey] && [drawer.backgroundColor isEqual:grey]);
             HARNESS_CHECK(!SGRIsGlassShape(first) && [glyph.tintColor isEqual:UIColor.whiteColor]);
         }
+        drawer.contentInset = UIEdgeInsetsMake(56, 4, 22, 8);
         empty(drawer);
+        HARNESS_CHECK(UIEdgeInsetsEqualToEdgeInsets(drawer.contentInset, UIEdgeInsetsMake(56, 4, 22, 8)));
+        drawer.contentInset = UIEdgeInsetsMake(0, 4, 22, 8);
+        [drawer layoutSubviews];
         HARNESS_CHECK(count(drawer) == 1 && drawer.contentInset.top == 56);
         HARNESS_CHECK(entry.superview == drawer && entry.subviews.firstObject == first);
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyHomePlayingColour];
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyPageAmbient];
         UIViewController *settings = [NSClassFromString(@(kSettingsClass)) new];
         UICollectionView *list = [[UICollectionView alloc] initWithFrame:CGRectMake(0, 0, 390, 600) collectionViewLayout:[UICollectionViewFlowLayout new]];
         list.contentInset = UIEdgeInsetsMake(2, 3, 17, 5);
@@ -1195,8 +1391,12 @@ static void addBars(UIWindow *window) {
         [settings viewDidLayoutSubviews];
         [list layoutIfNeeded];
         HARNESS_CHECK(count(list) == 1 && list.contentInset.bottom == 73);
+        list.contentInset = UIEdgeInsetsMake(9, 4, 73, 8);
         empty(list);
-        HARNESS_CHECK(count(list) == 1 && list.contentInset.bottom == 73);
+        HARNESS_CHECK(count(list) == 1 && UIEdgeInsetsEqualToEdgeInsets(list.contentInset, UIEdgeInsetsMake(9, 4, 73, 8)));
+        list.contentInset = UIEdgeInsetsMake(9, 3, 17, 5);
+        [list layoutSubviews];
+        HARNESS_CHECK(list.contentInset.bottom == 73);
         UIViewController *root = [NSClassFromString(@(kSettingsClass)) new];
         UINavigationController *stack = [[UINavigationController alloc] initWithRootViewController:root];
         for (NSNumber *replacement in @[@NO, @YES]) {
@@ -1215,6 +1415,9 @@ static void addBars(UIWindow *window) {
         }
         HARNESS_CHECK(count(drawer) == 1 && drawer.contentInset.top == 56);
         [side.view removeFromSuperview];
+        if (redesigned) checkVisualRestart();
+        checkFlagSummary();
+        if (redesigned) checkSearchReturn(self.window);
         fprintf(stderr, "[harness] rows PASS: restored 17, preserved 42, reattached 73/129, drawer 56\n");
         if ([NSProcessInfo.processInfo.arguments.lastObject isEqual:@"rows"]) exit(0);
     } else if ([verb isEqualToString:@"styles"]) {

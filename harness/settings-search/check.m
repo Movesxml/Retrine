@@ -12,6 +12,7 @@
 #import "Core/SGCounterStore.h"
 #import "Shared/LocalFiles/LocalAudioImport.h"
 #import "Settings/SGModPage.h"
+#import "Settings/SGPictureCell.h"
 #import "Settings/SGPageStyle.h"
 #import "Settings/SGRestartBar.h"
 #import "Settings/SGSettingsIndex.h"
@@ -549,6 +550,14 @@ static BOOL styled(UITextField *field, UIColor *color, UIUserInterfaceStyle styl
     return [field.tintColor isEqual:color] && field.overrideUserInterfaceStyle == style;
 }
 
+// The magnifier beside the field and the words in it are drawn in the theme's own ink.
+static BOOL inked(UITextField *field, UIColor *primary, UIColor *secondary) {
+    UIImageView *magnifier = nil;
+    for (UIView *view in field.superview.subviews) if ([view isKindOfClass:UIImageView.class]) magnifier = (UIImageView *)view;
+    UIColor *placeholder = [field.attributedPlaceholder attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+    return [magnifier.tintColor isEqual:primary] && [field.textColor isEqual:primary] && [placeholder isEqual:secondary];
+}
+
 static UIButton *clearButton(UIView *view) {
     if ([view isKindOfClass:UIButton.class] && [((UIButton *)view).currentTitle isEqual:@"Clear"]) return (UIButton *)view;
     for (UIView *child in view.subviews) {
@@ -572,6 +581,44 @@ static void deliverDefaults(void) {
     __block BOOL delivered = NO;
     dispatch_async(dispatch_get_main_queue(), ^{ delivered = YES; });
     HARNESS_AWAIT(delivered);
+}
+
+@interface SGSettingsResults (Harness)
+- (instancetype)initWithOwner:(SGModPage *)page;
+- (NSDictionary *)retrinePrefsSnapshot;
+@end
+
+@interface CountingSearch : SGSettingsResults
+@property (nonatomic) NSUInteger snapshots;
+@end
+
+@implementation CountingSearch
+- (NSDictionary *)retrinePrefsSnapshot {
+    self.snapshots++;
+    return [super retrinePrefsSnapshot];
+}
+@end
+
+static void checkSnapshots(UIWindow *window) {
+    SGModRow *gated = row(@"Conditional", nil);
+    gated.visible = ^BOOL { return SGFlag(kGate, NO); };
+    SGModPage *page = pageOf(@"Preferences", @[gated]);
+    [window addSubview:page.tableView];
+    CountingSearch *search = [[CountingSearch alloc] initWithOwner:page];
+    search.field.text = @"Conditional";
+    search.active = YES;
+    HARNESS_CHECK(search.tableView.window && ![search.tableView numberOfRowsInSection:1]);
+    deliverDefaults();
+    NSUInteger before = search.snapshots;
+    SGSetEnabled(kGate, YES);
+    deliverDefaults();
+    HARNESS_CHECK(search.snapshots == before + 1 && [search.tableView numberOfRowsInSection:1] == 1);
+    search.active = NO;
+    before = search.snapshots;
+    SGSetEnabled(kGate, NO);
+    deliverDefaults();
+    HARNESS_CHECK(search.snapshots == before);
+    [page.tableView removeFromSuperview];
 }
 
 static void checkRebuilds(SGModPage *page, BOOL active) {
@@ -665,11 +712,166 @@ static void checkPlayerMotion(SGModPage *page) {
             HARNESS_CHECK(fabs(CGRectGetMaxY(field.frame) - (below - 8)) <= 0.5);
             HARNESS_CHECK(table.contentInset.bottom == content && table.verticalScrollIndicatorInsets.bottom == indicator);
         }
+        nav.view.traitOverrides.horizontalSizeClass = UIUserInterfaceSizeClassCompact;
+        nav.view.traitOverrides.verticalSizeClass = UIUserInterfaceSizeClassRegular;
+        [nav.view layoutIfNeeded];
+        for (NSValue *value in @[[NSValue valueWithCGRect:CGRectMake(21, top - 32, 360, 88)],
+                                 [NSValue valueWithCGRect:CGRectMake(21, top + 8, 360, 48)],
+                                 [NSValue valueWithCGRect:CGRectMake(28, top + 72, 346, 48)]]) {
+            CGRect row = value.CGRectValue;
+            SGPageAccessoryRow = ^CGRect(UIView *host) { return [nav.view convertRect:row toView:host]; };
+            SGPlayerBarMoved();
+            HARNESS_CHECK(fabs(field.frame.origin.x - row.origin.x) <= 0.5 && fabs(field.frame.size.width - row.size.width) <= 0.5);
+            if (restart) {
+                HARNESS_CHECK(fabs(restart.frame.origin.x - row.origin.x) <= 0.5 && fabs(restart.frame.size.width - row.size.width) <= 0.5);
+                HARNESS_CHECK(fabs(CGRectGetMaxY(restart.frame) - (row.origin.y - 8)) <= 0.5);
+            }
+            CGFloat below = restart ? CGRectGetMinY(restart.frame) : row.origin.y;
+            HARNESS_CHECK(fabs(CGRectGetMaxY(field.frame) - (below - 8)) <= 0.5);
+        }
+        SGPageAccessoryRow = nil;
+        SGPlayerBarRow = ^CGRect(UIView *host) { return CGRectNull; };
+        UIEdgeInsets reserved = nav.additionalSafeAreaInsets;
+        nav.additionalSafeAreaInsets = UIEdgeInsetsMake(0, 0, reserved.bottom - player.bounds.size.height, 0);
+        [nav.view layoutIfNeeded];
+        SGPlayerBarMoved();
+        if (restart) HARNESS_CHECK(fabs(CGRectGetMaxY(restart.frame) - (top + 64 - 8)) <= 0.5);
+        CGFloat below = restart ? CGRectGetMinY(restart.frame) : top + 64;
+        HARNESS_CHECK(fabs(CGRectGetMaxY(field.frame) - (below - 8)) <= 0.5);
+        SGPlayerBarRow = ^CGRect(UIView *host) { return [player convertRect:player.bounds toView:host]; };
+        SGPlayerBarMoved();
+        if (restart) HARNESS_CHECK(fabs(CGRectGetMaxY(restart.frame) - (top - 8)) <= 0.5);
+        below = restart ? CGRectGetMinY(restart.frame) : top;
+        HARNESS_CHECK(fabs(CGRectGetMaxY(field.frame) - (below - 8)) <= 0.5);
+        SGPlayerBarRow = nil;
+        nav.additionalSafeAreaInsets = reserved;
+        [nav.view.traitOverrides removeTrait:UITraitHorizontalSizeClass.class];
+        [nav.view.traitOverrides removeTrait:UITraitVerticalSizeClass.class];
+        [nav.view layoutIfNeeded];
     }
     SGPlayerBarDrop = nil;
     SGSetFlagOverride(SGRBarAddFlag, nil);
     [player removeFromSuperview];
     nav.additionalSafeAreaInsets = UIEdgeInsetsZero;
+}
+
+static void checkPictures(void) {
+    SGPictureCell *cell = [[SGPictureCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"picture"];
+    cell.traitOverrides.displayScale = 2;
+    cell.frame = CGRectMake(0, 0, 360, 220);
+    UIImage *old = [UIImage systemImageNamed:@"circle"];
+    UIImage *fresh = [UIImage systemImageNamed:@"square"];
+    __block NSString *state = @"first";
+    SGModRow *pictures = SGPictureRow(@"Layout", @[@"One"], ^NSInteger { return 0; }, nil,
+                                       ^UIImage *(NSInteger index, CGSize size) { return old; });
+    pictures.pictureState = ^{ return state; };
+    pictures.slowPicture = YES;
+    [cell showRow:pictures waiting:NO];
+    UIControl *card = [[cell valueForKey:@"cards"] firstObject];
+    UIImageView *preview = [card valueForKey:@"picture"];
+    __weak id firstRequest;
+    @autoreleasepool {
+        [cell layoutIfNeeded];
+        firstRequest = [card valueForKey:@"drawing"];
+        HARNESS_CHECK(firstRequest != nil);
+    }
+    // Return to the same cache key before the first completion can run on main.
+    pictures.slowPicture = NO;
+    pictures.picture = ^UIImage *(NSInteger index, CGSize size) { return fresh; };
+    state = @"second";
+    [cell readSegment];
+    state = @"first";
+    [cell readSegment];
+    HARNESS_CHECK(preview.image == fresh);
+    HARNESS_AWAIT(!firstRequest);
+    HARNESS_CHECK(preview.image == fresh);
+    [cell prepareForReuse];
+    pictures.slowPicture = YES;
+    pictures.picture = ^UIImage *(NSInteger index, CGSize size) { return nil; };
+    [cell showRow:pictures waiting:NO];
+    [cell layoutIfNeeded];
+    card = [[cell valueForKey:@"cards"] firstObject];
+    preview = [card valueForKey:@"picture"];
+    HARNESS_CHECK(preview.image == fresh && ![card valueForKey:@"drawing"]);
+    state = nil;
+    [cell readSegment];
+    HARNESS_CHECK([card valueForKey:@"drawing"] != nil);
+    HARNESS_AWAIT(![card valueForKey:@"drawing"]);
+    HARNESS_CHECK(!preview.image);
+    pictures.picture = ^UIImage *(NSInteger index, CGSize size) { return old; };
+    [cell setNeedsLayout];
+    [cell layoutIfNeeded];
+    HARNESS_AWAIT(preview.image == old);
+}
+
+static void checkLiveRows(UIWindow *window) {
+    __block NSUInteger inlineReads = 0, stackedReads = 0, menuReads = 0, pageReads = 0;
+    __block BOOL changed = NO;
+    SGModRow *plain = SGStatRow(@"Inline", ^{ inlineReads++; return changed ? @"B" : @"A"; });
+    SGModRow *wide = SGStatRow(@"Stacked", ^{
+        stackedReads++;
+        return changed ? @"A value too wide to display inline" : @"Brief";
+    });
+    SGModRow *menu = SGMenuRow(@"Menu", @[@"One", @"Two"], ^{ menuReads++; return changed ? @"Two" : @"One"; }, nil);
+    SGModRow *link = SGPageRow(@"Page", ^{ return [UIViewController new]; });
+    link.value = ^{ pageReads++; return changed ? @"New" : @"Old"; };
+    SGModPage *page = pageOf(@"Values", @[plain, wide, menu, link]);
+    UITableView *table = page.tableView;
+    table.frame = CGRectMake(0, 0, 440, 600);
+    [window addSubview:table];
+    [table layoutIfNeeded];
+    HARNESS_CHECK(table.visibleCells.count == 4);
+    changed = YES;
+    for (NSUInteger tick = 0; tick < 2; tick++) {
+        inlineReads = stackedReads = menuReads = pageReads = 0;
+        [page tick];
+        HARNESS_CHECK(inlineReads == 1 && stackedReads == 1 && menuReads == 1 && pageReads == 1);
+    }
+    UITableViewCell *(^cell)(NSInteger) = ^(NSInteger index) {
+        return [table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:index inSection:0]];
+    };
+    HARNESS_CHECK([((UILabel *)cell(0).accessoryView).text isEqual:@"B"]);
+    HARNESS_CHECK([((UIListContentConfiguration *)cell(1).contentConfiguration).secondaryText isEqual:@"A value too wide to display inline"]);
+    HARNESS_CHECK([cell(2).accessoryView.accessibilityValue isEqual:@"Two"]);
+    HARNESS_CHECK([((UILabel *)cell(3).accessoryView.subviews.firstObject).text isEqual:@"New"]);
+    [page.tableView removeFromSuperview];
+}
+
+// The same short value stands at the end of a short title and goes under one that would break beside it.
+static void checkCrowdedTitle(UIWindow *window) {
+    const CGFloat width = 440;
+    NSString *(^value)(void) = ^{ return @"Double tap"; };
+    // Measured, as the text styles are smaller on the Mac than on a phone.
+    NSDictionary *font = @{NSFontAttributeName: SGTitleFont()};
+    CGFloat room = width - [value() sizeWithAttributes:font].width;
+    NSString *title = @"Long";
+    while ([title sizeWithAttributes:font].width < room) title = [title stringByAppendingString:@" title"];
+    SGModPage *page = pageOf(@"Titles", @[SGStatRow(@"Short", value), SGStatRow(title, value)]);
+    UITableView *table = page.tableView;
+    table.frame = CGRectMake(0, 0, width, 600);
+    [window addSubview:table];
+    [table layoutIfNeeded];
+    UITableViewCell *shortTitle = [table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+    UITableViewCell *longTitle = [table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:0]];
+    HARNESS_CHECK([((UILabel *)shortTitle.accessoryView).text isEqual:@"Double tap"]);
+    HARNESS_CHECK(!longTitle.accessoryView);
+    HARNESS_CHECK([((UIListContentConfiguration *)longTitle.contentConfiguration).secondaryText isEqual:@"Double tap"]);
+    [page.tableView removeFromSuperview];
+}
+
+static void checkNoResults(SGSettingsResults *search) {
+    search.field.text = @"zzzzzz";
+    [search.field sendActionsForControlEvents:UIControlEventEditingChanged];
+    HARNESS_AWAIT(search.tableView.backgroundView != nil);
+    [search.tableView layoutIfNeeded];
+    UILabel *message = search.tableView.backgroundView.subviews.firstObject;
+    CGFloat middle = CGRectGetMidY([message convertRect:message.bounds toView:nil]);
+    CGRect field = [search.field convertRect:search.field.bounds toView:nil];
+    HARNESS_CHECK(message.window && message.text.length);
+    HARNESS_CHECK(middle > 0 && middle < CGRectGetMinY(field) - 44);
+    search.field.text = @"";
+    [search.field sendActionsForControlEvents:UIControlEventEditingChanged];
+    HARNESS_CHECK(!search.tableView.backgroundView);
 }
 
 @interface SearchScene : UIResponder <UIWindowSceneDelegate>
@@ -732,6 +934,7 @@ static void checkPlayerMotion(SGModPage *page) {
         [NSNotificationCenter.defaultCenter postNotificationName:SGPageThemeDidChange object:SGPageColors];
         HARNESS_CHECK(styled(search.field, UIColor.blueColor, UIUserInterfaceStyleLight));
         HARNESS_CHECK(styled(bar, UIColor.blueColor, UIUserInterfaceStyleLight));
+        HARNESS_CHECK(inked(bar, UIColor.blackColor, UIColor.darkGrayColor));
         HARNESS_AWAIT([clearButton(results).tintColor isEqual:UIColor.blueColor]);
         SGPageColors = nil;
         [NSNotificationCenter.defaultCenter postNotificationName:SGPageThemeDidChange object:nil];
@@ -741,10 +944,23 @@ static void checkPlayerMotion(SGModPage *page) {
         HARNESS_CHECK(search.active && results.window);
         checkRebuilds(page, YES);
         checkRebuilds(cached, NO);
+        [nav pushViewController:[UIViewController new] animated:NO];
+        HARNESS_AWAIT(!search.field.window && !nav.transitionCoordinator);
+        [nav popViewControllerAnimated:YES];
+        HARNESS_AWAIT(search.field.window && nav.transitionCoordinator);
+        search.active = YES;
+        HARNESS_AWAIT(!nav.transitionCoordinator);
+        checkNoResults(search);
         search.active = NO;
         HARNESS_AWAIT(!results.window && !search.transitionCoordinator);
         checkSearchMargins(page);
         if (redesign) checkPlayerMotion(page);
+        else {
+            checkSnapshots(self.window);
+            checkPictures();
+            checkLiveRows(self.window);
+            checkCrowdedTitle(self.window);
+        }
         printf("PASS settings search tint: %s, cached and active, preferences and theme, Clear\n", key.UTF8String);
         exit(0);
     });

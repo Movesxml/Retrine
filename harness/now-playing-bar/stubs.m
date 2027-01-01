@@ -37,8 +37,15 @@ UIView *SGRRadioMiniPlayer(UIView *existing) { return nil; }
 CGRect SGRSettledPlayerRect(UIWindow *window) { return CGRectNull; }
 BOOL SGRPlayerLandscapeCovers(UIWindow *window) { return NO; }
 @class SGRLook;
-SGRLook *SGRLookNow(void) { return nil; }
+SGRLook *sg_harnessLook;
+SGRLook *SGRLookNow(void) { return sg_harnessLook; }
 void SGRLookDressCard(UIView *glass, UIView *bar, CGFloat radius) {}
+__weak UIView *sg_harnessInkedLine;
+void SGRLookDressProgress(UIView *line, BOOL inSheet) {
+    if (!line) return;
+    if (!inSheet) sg_harnessInkedLine = line;
+    else if (line == sg_harnessInkedLine) sg_harnessInkedLine = nil;
+}
 void SGRBarMotionStop(void) {}
 UIFont *SGRLookFont(UIFont *font) { return font; }
 void SGRObserveVisibility(UIView *view, dispatch_block_t changed) {}

@@ -90,7 +90,11 @@ NSArray<NSString *> *SGLyricsAIListIn(id content, NSUInteger count, SGLyricsRepl
         for (id item in parsed) if ([item isKindOfClass:NSString.class] && [item length] && list.count < count) [list addObject:item];
         return list;
     }
-    if ([parsed count] != count) return nil;
+    if (format == SGLyricsReplyRows) {
+        // Omitting even one malformed entry would make a partial classification look complete.
+        count = [parsed count];
+        if (!count || count > 2000) return nil;
+    } else if ([parsed count] != count) return nil;
     NSUInteger size = 0;
     NSMutableArray *normalized = nil;
     for (NSUInteger i = 0; i < count; i++) {
@@ -391,8 +395,7 @@ static void askForKey(void) {
     }, ^BOOL { return SGOpenAIKeySet(); }, ^{ if (storeKey(nil, host)) SGLyricsTranslationServiceSettingsChanged(); else SGLyricsAlertKeyNotRemoved(); });
 }
 SGModRow *SGOpenAIKeyRow(void) {
-    return SGStatActionRow(SGL(@"settings.translation.ai.key.title", @"API key"), nil,
-        ^NSString *{ return SGOpenAIKeySet() ? SGL(@"settings.translation.openaikey.set", @"Set") : SGL(@"common.off", @"Off"); }, ^{ askForKey(); });
+    return SGKeyRow(SGL(@"settings.translation.ai.key.title", @"API key"), nil, ^BOOL { return SGOpenAIKeySet(); }, ^{ askForKey(); });
 }
 
 // Each preset changes the address and model; only a key saved for its host can be used.

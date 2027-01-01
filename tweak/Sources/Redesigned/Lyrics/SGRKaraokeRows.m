@@ -3,6 +3,7 @@
 #import "Redesigned/Kit/SGRPalette.h"
 #import "Redesigned/Kit/SGRTokens.h"
 #import "Redesigned/Theme/SGRTheme.h"
+#import "Shared/AppBackground/SGBackgroundContrast.h"
 
 static const CGFloat kFillEdge = 22, kBackingAlpha = 0.8;
 static const CGFloat kWaitingCeiling = 0.95;
@@ -93,7 +94,7 @@ static double smoothstep(double p) {
 - (void)settle;   // land and unglow at once
 - (void)land;     // back down from its float
 - (void)unglow;   // the glow off
-- (void)applyDrawingStyle:(SGRLyricsDrawingStyle)style voice:(UIColor *)voice palette:(SGRThemePalette *)palette tuned:(BOOL)tuned;
+- (void)applyDrawingStyle:(SGRLyricsDrawingStyle)style voice:(UIColor *)voice palette:(SGRThemePalette *)palette accent:(UIColor *)accent tuned:(BOOL)tuned;
 - (void)markRhyme:(NSRange)range group:(NSUInteger)group lightPalette:(BOOL)lightPalette contrast:(BOOL)contrast;
 @end
 
@@ -314,7 +315,7 @@ static UIColor *sungStop(UIColor *color, BOOL light, CGFloat *weakest) {
     if (strength > limit) colorGlyphs(_dim, [glyph.textColor colorWithAlphaComponent:limit / strength], NO);
 }
 
-- (void)applyDrawingStyle:(SGRLyricsDrawingStyle)style voice:(UIColor *)voice palette:(SGRThemePalette *)palette tuned:(BOOL)tuned {
+- (void)applyDrawingStyle:(SGRLyricsDrawingStyle)style voice:(UIColor *)voice palette:(SGRThemePalette *)palette accent:(UIColor *)accent tuned:(BOOL)tuned {
     if (voice && !palette) {
         colorGlyphs(_dim, voice, NO);
         if (style == SGRLyricsDrawingAppleMusic || style == SGRLyricsDrawingOutline) colorGlyphs(_lit, voice, NO);
@@ -328,7 +329,7 @@ static UIColor *sungStop(UIColor *color, BOOL light, CGFloat *weakest) {
     }
     if (style == SGRLyricsDrawingAppleMusic) return;
     _drawingStyle = style;
-    _styleAccent = palette.accent ?: voice ?: SGRAccent();
+    _styleAccent = accent;
     if (style == SGRLyricsDrawingOutline) {
         colorGlyphs(_dim, nil, YES);
         return;
@@ -367,7 +368,7 @@ static UIColor *sungStop(UIColor *color, BOOL light, CGFloat *weakest) {
         [light getHue:&hue saturation:&saturation brightness:&brightness alpha:&alpha];
         UIColor *other = [UIColor colorWithHue:fmod(hue + 0.18, 1) saturation:MAX(0.45, saturation)
                                    brightness:MAX(0.85, brightness) alpha:1];
-        end = palette.secondary ?: (white ? light : other);
+        end = palette.secondary ?: (white || (!voice && saturation == 0) ? light : other);
         _ink.startPoint = CGPointMake(0, 0);
         _ink.endPoint = CGPointMake(1, 1);
     } else {
@@ -817,6 +818,16 @@ static double secant(SGSweepKnot *knots, NSUInteger i) {
 }
 
 // A sweep's word views, each put where the layout has it and told where it sits along the sweep.
+static UIColor *darkLyricsAccent(BOOL contrast) {
+    SGRThemePalette *base = SGRThemeForPage(nil);
+    if (base.style != UIUserInterfaceStyleLight) return SGRAccent();
+    // Preview and landscape stay dark. Use the requested hue before Light darkened it for paper.
+    CGFloat surface = contrast ? .07 : .13;
+    CGFloat minimum = (surface + .05) * (contrast ? 7 : 4.5) - .05;
+    NSInteger rgb = SGConstrainRGB([base.requested[@"accent"] integerValue], YES, minimum);
+    return SGRNonTokenRGB((rgb >> 16) / 255., ((rgb >> 8) & 255) / 255., (rgb & 255) / 255.);
+}
+
 // start: NAN for words timed one by one, else when the run lights up whole. waiting: the words' brightness until sung.
 - (SGRKaraokeSweep *)sweepOf:(NSArray<SGKaraokeWord *> *)words font:(UIFont *)font waiting:(CGFloat)waiting sung:(CGFloat)sung
                       frames:(NSArray<NSValue *> *)frames offsets:(NSArray<NSNumber *> *)offsets spans:(NSArray<NSValue *> *)spans
@@ -825,12 +836,13 @@ static double secant(SGSweepKnot *knots, NSUInteger i) {
     if (!words.count || frames.count != words.count) return nil;
     BOOL rightToLeft = SGRKaraokeReadsRightToLeft([[words valueForKey:@"text"] componentsJoinedByString:@""]);
     NSMutableArray<SGRKaraokeWordView *> *views = [NSMutableArray arrayWithCapacity:words.count];
+    UIColor *accent = drawingStyle == SGRLyricsDrawingAppleMusic ? nil : _playerPalette.accent ?: voice ?: darkLyricsAccent(_contrast);
     NSUInteger offset = 0;
     for (NSUInteger i = 0; i < words.count; i++) {
         SGRKaraokeWordSpan span = {words[i].start, words[i].end, 0, 1};
         if (i < spans.count) [spans[i] getValue:&span];
         SGRKaraokeWordView *view = [[SGRKaraokeWordView alloc] initWithWord:words[i] font:font waiting:waiting sung:sung rightToLeft:rightToLeft palette:_playerPalette span:span look:_look];
-        [view applyDrawingStyle:drawingStyle voice:voice palette:_playerPalette tuned:_look.waitingInk != 1];
+        [view applyDrawingStyle:drawingStyle voice:voice palette:_playerPalette accent:accent tuned:_look.waitingInk != 1];
         if (rhymes.count) {
             if (offset && !words[i].joined) ++offset;
             NSRange wordSpan = NSMakeRange(offset, words[i].text.length);
@@ -1160,35 +1172,50 @@ static void restyleSpring(UIView *view, NSString *key, CGFloat from, CGFloat to)
     return label;
 }
 
-// Eases from wherever the blur is on screen, so a line coming into focus sharpens instead of snapping. The filter is on
-// the line only while it blurs: at a radius of 0 it drew the line offscreen for nothing on every frame, as it did for
-// the lines around what is sung and for every line while the page is browsed. It comes off once a sharpening ends.
+- (BOOL)installBlur:(CGFloat)radius {
+    CAFilter *filter = [NSClassFromString(@"CAFilter") filterWithType:@"gaussianBlur"];
+    if (!filter) return NO;
+    [filter setValue:@(radius) forKey:@"inputRadius"];
+    self.layer.filters = @[filter];
+    return YES;
+}
+
+- (void)cacheBlur {
+    self.layer.rasterizationScale = self.traitCollection.displayScale;
+    self.layer.shouldRasterize = YES;
+}
+
 - (void)refreshPowerMode {
     if (SGOptimizedModeActive()) {
         _blurTurn++;
-        _blur = 0;
         [self.layer removeAnimationForKey:@"blur"];
         self.layer.filters = nil;
         self.layer.shouldRasterize = NO;
+    } else if (_blurs && _blur > 0 && !self.layer.filters) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if ([self installBlur:_blur]) [self cacheBlur];
+        [CATransaction commit];
     }
     [_backing refreshPowerMode];
 }
 
+// Eases from wherever the blur is on screen, so a line coming into focus sharpens instead of snapping. The filter is on
+// the line only while it blurs: at a radius of 0 it drew the line offscreen for nothing on every frame, as it did for
+// the lines around what is sung and for every line while the page is browsed. It comes off once a sharpening ends.
 - (void)setBlur:(CGFloat)blur {
-    if (SGOptimizedModeActive()) return;
     if (blur == _blur) return;
-    id shown = [self.layer.presentationLayer valueForKeyPath:kBlurPath];
-    CGFloat from = [shown isKindOfClass:NSNumber.class] ? [shown doubleValue] : _blur;
+    CGFloat previous = _blur;
     _blur = blur;
-    if (!_blurs) return;
+    if (!_blurs || SGOptimizedModeActive()) return;
+    id shown = [self.layer.presentationLayer valueForKeyPath:kBlurPath];
+    CGFloat from = [shown isKindOfClass:NSNumber.class] ? [shown doubleValue] : previous;
     if (!self.layer.filters) {
-        CAFilter *filter = [NSClassFromString(@"CAFilter") filterWithType:@"gaussianBlur"];
-        if (!filter) return;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        [filter setValue:@(from) forKey:@"inputRadius"];
-        self.layer.filters = @[filter];
+        BOOL installed = [self installBlur:from];
         [CATransaction commit];
+        if (!installed) return;
     }
     NSUInteger turn = ++_blurTurn;
     [CATransaction begin];
@@ -1202,10 +1229,7 @@ static void restyleSpring(UIView *view, NSString *key, CGFloat from, CGFloat to)
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         if (blur == 0) line.layer.filters = nil;
-        else {
-            line.layer.rasterizationScale = line.traitCollection.displayScale;
-            line.layer.shouldRasterize = YES;
-        }
+        else [line cacheBlur];
         [CATransaction commit];
     }];
     [self.layer setValue:@(blur) forKeyPath:kBlurPath];

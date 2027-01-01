@@ -5,8 +5,15 @@
 #define SGKeyOptimizeLowPower @"spotifyglass.optimizeLowPower"
 #define SGOptimizedModeDidChange @"spotifyglass.optimizedModeChanged"
 
+static inline BOOL SGOptimizedModeFor(BOOL lowPower, NSProcessInfoThermalState thermal) {
+    return (lowPower || thermal >= NSProcessInfoThermalStateSerious) && SGEnabled(SGKeyOptimizeLowPower);
+}
+
+static inline BOOL SGMotionHeldFor(BOOL lowPower, NSProcessInfoThermalState thermal) {
+    return lowPower || thermal >= NSProcessInfoThermalStateCritical || SGOptimizedModeFor(NO, thermal);
+}
+
 static inline BOOL SGOptimizedModeActive(void) {
     NSProcessInfo *process = NSProcessInfo.processInfo;
-    return (process.lowPowerModeEnabled || process.thermalState >= NSProcessInfoThermalStateFair)
-        && SGEnabled(SGKeyOptimizeLowPower);
+    return SGOptimizedModeFor(process.lowPowerModeEnabled, process.thermalState);
 }

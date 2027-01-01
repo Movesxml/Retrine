@@ -1,8 +1,10 @@
 #import "Core/SGCore.h"
 #import "Navbar.h"
+#import "Redesigned/Search/SearchKeyboard.h"
 #import "NavbarRadio.h"
 #import "BarTint.h"
 #import "TabBarLegacy.h"
+#import "CollapsedBar.h"
 #import "Redesigned/Radio/RadioBrowser.h"
 #import "Settings/SGPage.h"
 #import "Shared/Gestures/TapActions.h"
@@ -27,6 +29,7 @@ typedef _TtC23NavigationUI_TabBarImpl21NativeTabBarContainer SGRNativeContainer;
 @property (nonatomic, weak) SGRNativeContainer *container;
 @property (nonatomic, copy) NSArray<UITab *> *stock;
 @property (nonatomic, copy) NSString *prominent;
+@property (nonatomic, copy) NSString *expandedIdentifier, *inlineIdentifier;
 @property (nonatomic, copy) NSDictionary<NSString *, UITab *> *added;
 @property (nonatomic, weak) UITab *lastStock;
 @property (nonatomic) BOOL applying, started, leaving, holding;
@@ -48,6 +51,13 @@ static NSString *place(UITab *tab) {
     if (!tab) return nil;
     NSString *title = stockTitle(tab);
     return title ? SGBarStockTabID(title, tab.identifier) : tab.identifier;
+}
+
+static BOOL searchActive(SGRNativeContainer *container, UITab *tab) {
+    UIView *lit = SGRNavbarLitTab();
+    UIControl *link = objc_getAssociatedObject(tab, &kLink);
+    if (lit) return lit == link;
+    return link ? [place(container.selectedTab) isEqual:@"tab:search"] : container.selectedTab == tab;
 }
 
 static BOOL pageTab(UITab *tab) {
@@ -102,6 +112,16 @@ static UITab *tabForButton(UIView *button) {
     return nil;
 }
 
+static void styleSelection(UITabBarAppearance *appearance, UIColor *color) {
+    for (UITabBarItemAppearance *items in @[appearance.stackedLayoutAppearance, appearance.inlineLayoutAppearance,
+                                           appearance.compactInlineLayoutAppearance]) {
+        items.selected.iconColor = color;
+        NSMutableDictionary *title = items.selected.titleTextAttributes.mutableCopy ?: [NSMutableDictionary dictionary];
+        title[NSForegroundColorAttributeName] = color;
+        items.selected.titleTextAttributes = title;
+    }
+}
+
 @implementation SGRSystemTabs
 
 - (void)remember:(NSArray<UITab *> *)tabs {
@@ -142,6 +162,12 @@ static UITab *tabForButton(UIView *button) {
     NSString *name = SGRNavbarEntryTitle(entry);
     tab.title = SGHidden(SGRKeyNavbarHideLabels) ? @"" : name;
     tab.accessibilityLabel = name;
+    if (SGRUIKitTabBarOn()) {
+        tab.image = [SGRNavbarGlyph(entry, NO) imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        if (@available(iOS 26.1, *))
+            tab.selectedImage = [SGRNavbarGlyph(entry, YES) imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        return;
+    }
     // The sidebar ignores bar tint; color the actual images as well.
     UIColor *ink = SGRTabTintInk();
     tab.image = [SGRNavbarGlyph(entry, NO) imageWithTintColor:ink ?: SGRBarTextInk(NO) renderingMode:UIImageRenderingModeAlwaysOriginal];
@@ -159,7 +185,10 @@ static UITab *tabForButton(UIView *button) {
     groups = SGRSystemTabGroups(SGRNavbarWithRadio(groups, &radio));
     NSMutableArray<UITab *> *tabs = [NSMutableArray array];
     NSMutableDictionary *added = [NSMutableDictionary dictionary];
-    NSString *prominent = nil;
+    NSDictionary *trailing = SGRUIKitTabBarOn() && [groups[0] count] + [groups[1] count] > 1
+        ? SGRCollapsedTrailingEntry(groups[0], groups[1]) : nil;
+    self.expandedIdentifier = nil;
+    self.inlineIdentifier = nil;
     UITab *first = nil;
     for (NSArray *group in groups) for (NSDictionary *entry in group) {
         NSString *ident = entry[SGRNavbarID];
@@ -172,7 +201,8 @@ static UITab *tabForButton(UIView *button) {
         [tabs addObject:tab];
         [self dress:tab entry:entry];
         if (!first && pageTab(tab)) first = tab;
-        if (group == groups[1]) prominent = tab.identifier;
+        if (group == groups[1]) self.expandedIdentifier = tab.identifier;
+        if (entry == trailing) self.inlineIdentifier = tab.identifier;
     }
     self.added = added;
     UITab *open = container.selectedTab;
@@ -194,11 +224,20 @@ static UITab *tabForButton(UIView *button) {
     }
     if ([open.identifier isEqual:SGRRadioTabID] && [tabs containsObject:open]) container.selectedTab = open;
     else if (first && (![tabs containsObject:container.selectedTab] || !pageTab(container.selectedTab))) container.selectedTab = first;
-    if (@available(iOS 27.0, *)) {
-        if (prominent != container.prominentTabIdentifier && ![prominent isEqual:container.prominentTabIdentifier])
-            container.prominentTabIdentifier = prominent;
+    SGRUpdateSystemTabProminence();
+    UITabBar *bar = container.tabBar;
+    SGRStyleTabBar(bar);
+    if (SGRUIKitTabBarOn()) {
+        bar.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
+        UITabBarAppearance *standard = bar.standardAppearance.copy;
+        styleSelection(standard, bar.tintColor);
+        bar.standardAppearance = standard;
+        UITabBarAppearance *edge = bar.scrollEdgeAppearance.copy;
+        if (edge) {
+            styleSelection(edge, bar.tintColor);
+            bar.scrollEdgeAppearance = edge;
+        }
     }
-    SGRStyleTabBar(container.tabBar);
     [container.view setNeedsLayout];
     self.applying = NO;
 }
@@ -223,8 +262,12 @@ static UITab *tabForButton(UIView *button) {
     if (entry) {
         UIControl *link = objc_getAssociatedObject(tab, &kLink);
         if (!link) {
+            SGRResetSearchVisit(container.viewIfLoaded.window);
             if ([self selectRadio:tab tapped:tapped]) container.selectedTab = tab;
         } else {
+            BOOL search = tapped && SGRNavbarSamePage(entry[SGRNavbarURI], @"spotify:search");
+            BOOL focus = search && (!searchActive(container, tab) || SGRSearchCovered(container.viewIfLoaded.window));
+            if (!search || focus) SGRResetSearchVisit(container.viewIfLoaded.window);
             if ([container.selectedTab.identifier isEqual:SGRRadioTabID]) {
                 UITab *stock = self.lastStock;
                 if (![container.tabs containsObject:stock])
@@ -233,16 +276,20 @@ static UITab *tabForButton(UIView *button) {
             }
             if (tapped && link != SGRNavbarLitTab()) SGRPlayTabSelection();
             [link sendActionsForControlEvents:UIControlEventTouchUpInside];
+            if (focus) [self requestSearch:tab];
         }
         return;
     }
     UITab *previous = container.selectedTab;
+    BOOL uncovering = tapped && previous == tab && [place(tab) isEqual:@"tab:search"] && SGRSearchCovered(container.viewIfLoaded.window);
     self.applying = YES;
     BOOL opens = [container tabBarController:container shouldSelectTab:tab];
     self.applying = NO;
     if (!opens) return;
+    if (previous != tab || uncovering) SGRResetSearchVisit(container.viewIfLoaded.window);
     SGRNavbarForgetTab();
     if (previous == tab) {
+        if (uncovering) [self requestSearch:tab];
         if (tapped && [tab.viewController isKindOfClass:UINavigationController.class])
             [(UINavigationController *)tab.viewController popToRootViewControllerAnimated:YES];
         return;
@@ -252,14 +299,18 @@ static UITab *tabForButton(UIView *button) {
     if (tapped) [self switched:tab];
 }
 
+- (void)requestSearch:(UITab *)tab {
+    __weak SGRNativeContainer *container = self.container;
+    __weak UITab *search = tab;
+    SGRRequestSearch(container.viewIfLoaded.window, nil, ^UIView *{
+        return search && searchActive(container, search) ? container.viewIfLoaded.window : nil;
+    });
+}
+
 - (void)switched:(UITab *)tab {
     if (!pageTab(tab)) return;
     SGRPlayTabSelection();
-    if (![place(tab) isEqual:@"tab:search"]) return;
-    __weak SGRNativeContainer *container = self.container;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (container.selectedTab == tab) SGRActivateSearch(container.viewIfLoaded.window);
-    });
+    if ([place(tab) isEqual:@"tab:search"]) [self requestSearch:tab];
 }
 
 - (void)placeStartPage {
@@ -347,9 +398,9 @@ static UITab *tabForButton(UIView *button) {
         [self syncSwipeOn:button direction:UISwipeGestureRecognizerDirectionLeft key:&kSwipeLeft enabled:wantSide];
         [self syncSwipeOn:button direction:UISwipeGestureRecognizerDirectionRight key:&kSwipeRight enabled:wantSide];
         UIView *plate = button.superview;
-        while (plate && !SGClassNamed(plate.class, @"PlatterView")) plate = plate.superview;
-        while (plate && SGClassNamed(plate.superview.class, @"PlatterView")) plate = plate.superview;
-        if (plate && ![styled containsObject:plate]) {
+        while (plate && !SGClassEndsWith(plate.class, @"PlatterView")) plate = plate.superview;
+        while (plate && SGClassEndsWith(plate.superview.class, @"PlatterView")) plate = plate.superview;
+        if (plate && ![styled containsObject:plate] && SGShownUnder(plate, container.tabBar)) {
             [styled addObject:plate];
             UIUserInterfaceStyle style = container.tabBar.overrideUserInterfaceStyle;
             if (plate.overrideUserInterfaceStyle != style) plate.overrideUserInterfaceStyle = style;
@@ -363,8 +414,9 @@ static UITab *tabForButton(UIView *button) {
         }
     }
     if (SGRUIKitTabBarMinimized()) for (UIView *view in container.tabBar.subviews) {
+        if (view.hidden) continue;
         for (UIView *plate in [@[view] arrayByAddingObjectsFromArray:view.subviews]) {
-            if (plate.hidden || !SGClassNamed(plate.class, @"PlatterView") || [styled containsObject:plate]) continue;
+            if (plate.hidden || !SGClassEndsWith(plate.class, @"PlatterView") || [styled containsObject:plate]) continue;
             [styled addObject:plate];
             UIUserInterfaceStyle style = container.tabBar.overrideUserInterfaceStyle;
             if (plate.overrideUserInterfaceStyle != style) plate.overrideUserInterfaceStyle = style;
@@ -377,6 +429,20 @@ static UITab *tabForButton(UIView *button) {
 
 void SGRRefreshSystemTabBar(void) {
     [current refresh];
+}
+
+void SGRUpdateSystemTabProminence(void) {
+    if (@available(iOS 27.0, *)) {
+        SGRSystemTabs *owner = current;
+        SGRNativeContainer *container = owner.container;
+        BOOL minimized = SGRUIKitTabBarOn() && SGRUIKitTabBarMinimized() && SGEnabled(SGRKeyNavbarMinimize);
+        NSString *identifier = minimized ? owner.inlineIdentifier : owner.expandedIdentifier;
+        if (identifier == container.prominentTabIdentifier || [identifier isEqual:container.prominentTabIdentifier]) return;
+        BOOL applying = owner.applying;
+        owner.applying = YES;
+        container.prominentTabIdentifier = identifier;
+        owner.applying = applying;
+    }
 }
 
 static SGRSystemTabs *state(SGRNativeContainer *container) {
@@ -419,17 +485,23 @@ static SGRSystemTabs *state(SGRNativeContainer *container) {
     if (owner.holding) return NO;
     __weak SGRSystemTabs *weakOwner = owner;
     if (SGTapWaits(place(tab), ^{ [weakOwner open:tab tapped:YES]; }, nil)) return NO;
-    if ([tab.identifier isEqual:SGRRadioTabID]) return [owner selectRadio:tab tapped:YES];
+    if ([tab.identifier isEqual:SGRRadioTabID]) {
+        SGRResetSearchVisit(self.viewIfLoaded.window);
+        return [owner selectRadio:tab tapped:YES];
+    }
     if (objc_getAssociatedObject(tab, &kEntry)) {
         [owner open:tab tapped:YES];
         return NO;
     }
     BOOL again = tab == self.selectedTab;
+    BOOL uncovering = again && [place(tab) isEqual:@"tab:search"] && SGRSearchCovered(self.viewIfLoaded.window);
     if (again) SGRWatchTabReturnToTop(tab.viewController);
     BOOL opens = %orig;
     if (opens) {
+        if (!again || uncovering) SGRResetSearchVisit(self.viewIfLoaded.window);
         SGRNavbarForgetTab();
         if (!again) [owner switched:tab];
+        else if (uncovering) [owner requestSearch:tab];
     }
     return opens;
 }

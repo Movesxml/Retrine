@@ -86,6 +86,9 @@ if [ "$PIXIE" = 1 ]; then
 else
   python3 -B "$ROOT/NativeDownloads/tools/build_retrine_9190.py" "$IN" --check-clean ${OUT:+--output "$OUT"} ${KIT_ARG[@]+"${KIT_ARG[@]}"}
 fi
+SIGNATURE_CHECK=(--check-input "$IN")
+[ "$NO_PLUGINS" = 1 ] && SIGNATURE_CHECK+=(--no-plugins)
+python3 -B "$ROOT/scripts/sync_bundle_signature.py" "${SIGNATURE_CHECK[@]}"
 if [ "$WIREGUARD" = 1 ]; then
   if [ -z "$PREBUILT" ]; then
     command -v go >/dev/null 2>&1 || { echo "WIREGUARD=1 requires Go; install the toolchain from WireGuard/go.mod" >&2; exit 1; }
@@ -250,6 +253,8 @@ WATCH=(-w)
 [ -n "$KEEP_WATCH" ] && WATCH=()
 cyan -i "$IN" -o "$APP" -f "${FILES[@]}" -l "$OVERLAY" ${BUNDLE_ID:+-b "$BUNDLE_ID"} ${NAME:+-n "$NAME"} ${ICON:+-k "$ICON"} ${WATCH[@]+"${WATCH[@]}"} -s -u --overwrite
 
+cp -R "$ROOT/plist/RetrineLaunch.storyboardc" "$APP/"
+
 if [ "$WIREGUARD" = 1 ]; then
   if [ -n "$PREBUILT" ]; then
     cp "$PREBUILT/wireguard/libsgwg.dylib" "$APP/Frameworks/"
@@ -275,9 +280,7 @@ else
     EXT_BIN="$APP/PlugIns/$EXT.appex/$EXT"
     if [ -f "$EXT_BIN" ]; then
       echo "==> loading the App Group shim in $EXT"
-      ldid -e "$EXT_BIN" > "$WORK/ents.plist"
       "$ROOT/scripts/insert-dylib.py" "$EXT_BIN" @rpath/SpotifyGlassAppGroups.dylib
-      ldid -S"$WORK/ents.plist" "$EXT_BIN"
     else
       echo "    no $EXT.appex in this IPA"
     fi
@@ -305,10 +308,13 @@ if [ "$PIXIE" = 1 ]; then
   python3 -B "$ROOT/NativeDownloads/tools/build_retrine_9190.py" "$APP" --in-place ${KIT_ARG[@]+"${KIT_ARG[@]}"}
 fi
 
+python3 -B "$ROOT/scripts/sync_bundle_signature.py" "$APP"
+
 if [[ -n "$OUT" && "$OUT" != *.app ]]; then
   PACKAGE=(--package-only --output "$OUT")
   [ "$WIREGUARD" = 1 ] && PACKAGE+=(--check-packaged-host)
   python3 -B "$ROOT/NativeDownloads/tools/build_retrine_9190.py" "$APP" "${PACKAGE[@]}"
+  python3 -B "$ROOT/scripts/validate-ipa.py" "$OUT" --launch-screen
 else
   if [ "$WIREGUARD" = 1 ]; then
     python3 -B "$ROOT/scripts/spotify-transport-scan.py" "$APP" --check-packaged-host

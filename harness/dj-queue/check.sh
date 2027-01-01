@@ -14,14 +14,21 @@ for f in Shared/Player/DJQueue.x Shared/Player/PlayerState.x Native/Home/DJArtwo
     name=$(basename "$f" .x)
     case $f in Native/*) name=Native$name;; Redesigned/*) name=Redesigned$name;; esac
     input="$src/$f"
-    if [ "$name" = DJQueue ]; then input=${DJ_QUEUE_SOURCE:-$input}; fi
+    if [ "$name" = DJQueue ]; then
+        {
+            cat "${DJ_QUEUE_SOURCE:-$input}"
+            sed -n '/^%group Edits$/,/^%ctor {/ { /^%ctor {/!p; }' "$src/Shared/VitrineDJ/PlayerQueue.x"
+            printf '\nstatic void installQueueEdits(void) { %%init(Edits); }\n'
+        } > "$out/DJQueue.x"
+        input="$out/DJQueue.x"
+    fi
     "${THEOS:-$HOME/theos}/bin/logos.pl" -c generator=internal "$input" > "$out/$name.gen.m"
 done
 xcrun clang -target "$target" -isysroot "$sdk" -iframework "$sdk/System/iOSSupport/System/Library/Frameworks" \
     -fobjc-arc -Werror -Wno-deprecated-declarations -I"$src" -I"$src/Shared/Player" -I"$out" \
     -I"$src/Redesigned/Home" "$out/NativeDJArtwork.gen.m" "$out/RedesignedDJArtwork.gen.m" \
     "$here/check.m" "$out/PlayerState.gen.m" "$src/Shared/Player/PlayerVoice.m" "$src/Shared/Player/DJArtworkIdentity.m" \
-    "$src/Shared/AdBlock/Protobuf.m" "$src/Core/SGViewTree.m" \
+    "$src/Shared/AdBlock/Protobuf.m" "$src/Core/SGViewTree.m" "$src/Core/SGLog.m" \
     "$src/Native/NowPlaying/DJQueueButton.m" "$src/Redesigned/NowPlaying/DJQueueButton.m" \
     -L"$out" -lDJFixture -Wl,-rpath,"$out" -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -o "$out/dj-check"
 if [ "$#" -eq 0 ]; then

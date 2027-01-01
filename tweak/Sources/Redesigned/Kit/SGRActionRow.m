@@ -6,6 +6,7 @@
 // it is watched afterward, because Spotify swaps play for pause without laying the header out again.
 #import "Core/SGCore.h"
 #import "SGRActionRow.h"
+#import "SGRActivity.h"
 #import "SGRSideways.h"
 #import "SGRField.h"
 #import "SGRGlass.h"
@@ -17,6 +18,7 @@
 #import "SGRHeaderLayout.h"
 #import "SGRBarTitle.h"
 #import "SGRPalette.h"
+#import "SGRPass.h"
 #import "Redesigned/Theme/SGRTheme.h"
 #import "Redesigned/Player/Player.h"
 #import "Shared/AlbumQueue/AlbumQueue.h"
@@ -541,6 +543,10 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
 // The page whose pinned ⋯ this is (SGRPinnedMore), nil on every other button: its tap claims that page for the sheet
 // coming up, wherever the button is drawn (SGRHeaderInfo takes it beside the cover). Weak, as the page holds the button.
 @property (nonatomic, weak) UIView *sgr_pinnedPage;
+@property (nonatomic, weak) UIViewController *sgr_pinnedSheet;
+@property (nonatomic, weak) UIViewController *sgr_pinnedChild;
+@property (nonatomic, weak) UIView *sgr_reopenSource;
+@property (nonatomic) BOOL sgr_menuClosing;
 @end
 
 @interface SGRPinnedTitle : NSObject
@@ -595,6 +601,11 @@ static void releaseTitle(UIView *title) {
 }
 
 @implementation SGRDetailTitle
+- (void)setLocal:(UIView *)local {
+    if (_local == local) return;
+    releaseTitle(_local);
+    _local = local;
+}
 - (void)update {
     CGFloat alpha = !_compact && SGEnabled(SGRKeyPageTitleWhenScrolled) ? _progress : 0;
     revealTitle(_navigation, alpha);
@@ -628,20 +639,6 @@ void SGRSetPinnedTitleProgress(UIView *page, CGFloat progress) {
     [state update];
 }
 
-static NSHashTable *sg_mirrorBackgroundedScenes;
-
-static id mirrorWindowScene(UIWindow *window) {
-    return [window respondsToSelector:@selector(windowScene)] ? window.windowScene : nil;
-}
-
-static BOOL mirrorSceneBackgrounded(UIView *view) {
-    id scene = mirrorWindowScene(view.window);
-    if (!scene) return NO;
-    if ([sg_mirrorBackgroundedScenes containsObject:scene]) return YES;
-    return [scene respondsToSelector:@selector(activationState)] &&
-        [(UIWindowScene *)scene activationState] == UISceneActivationStateBackground;
-}
-
 @implementation SGRMirrorButton {
     UIView *_flatCircle;
     UIImageView *_glyph;
@@ -654,7 +651,6 @@ static BOOL mirrorSceneBackgrounded(UIView *view) {
     SGRDownloadGlyph *_download;
     NSTimer *_downloadTimer;
     NSTimeInterval _downloadInterval;
-    BOOL _downloadInactive;
     BOOL _downloadWatching;
     BOOL _downloadPaused;
     BOOL _downloadSnapNext;
@@ -678,12 +674,8 @@ static BOOL mirrorSceneBackgrounded(UIView *view) {
     [self addTarget:self action:@selector(sgr_down) forControlEvents:UIControlEventTouchDown];
     [self addTarget:self action:@selector(sgr_up) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [self addTarget:self action:@selector(sgr_tap) forControlEvents:UIControlEventTouchUpInside];
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    for (NSNotificationName name in @[UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification])
-        [center addObserver:self selector:@selector(sgr_downloadResigned) name:name object:nil];
-    [center addObserver:self selector:@selector(sgr_downloadBecameActive) name:UIApplicationDidBecomeActiveNotification object:nil];
-    for (NSNotificationName name in @[UISceneDidEnterBackgroundNotification, UISceneWillEnterForegroundNotification, UISceneDidActivateNotification])
-        [center addObserver:self selector:@selector(sgr_downloadSceneChanged:) name:name object:nil];
+    SGRTrackActivity();
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sgr_downloadActivityChanged:) name:SGRActivityChanged object:nil];
     return self;
 }
 
@@ -825,10 +817,6 @@ static BOOL mirrorSceneBackgrounded(UIView *view) {
 }
 
 - (BOOL)sgr_reconcileDownloadOnReveal {
-    UIApplication *app = UIApplication.sharedApplication;
-    if (!app || app.applicationState == UIApplicationStateActive) _downloadInactive = NO;
-    id scene = mirrorWindowScene(self.window);
-    if (scene) [sg_mirrorBackgroundedScenes removeObject:scene];
     if (!self.source || ![self sgr_downloadVisible]) return NO;
     _downloadPaused = NO;
     _downloadSnapNext = YES;
@@ -953,9 +941,7 @@ static BOOL mirrorSceneBackgrounded(UIView *view) {
 }
 
 - (BOOL)sgr_downloadVisible {
-    UIApplication *app = UIApplication.sharedApplication;
-    if (!self.window || _downloadInactive || mirrorSceneBackgrounded(self) ||
-        (app && app.applicationState != UIApplicationStateActive)) return NO;
+    if (!self.window || !SGRWindowActive(self.window)) return NO;
     for (UIView *view = self; view; view = view.superview)
         if (view.hidden || view.alpha <= 0.01) return NO;
     return SGRViewInViewport(self, SGRSettledPlayerRect(self.window));
@@ -966,25 +952,8 @@ static BOOL mirrorSceneBackgrounded(UIView *view) {
     else [super observeValueForKeyPath:path ofObject:object change:change context:context];
 }
 
-- (void)sgr_downloadResigned {
-    // WillResignActive can arrive before applicationState changes.
-    _downloadInactive = YES;
-    [self sgr_updateDownloadTimer];
-}
-
-- (void)sgr_downloadBecameActive {
-    _downloadInactive = NO;
-    [self sgr_updateDownloadTimer];
-}
-
-- (void)sgr_downloadSceneChanged:(NSNotification *)note {
-    id scene = note.object;
-    if (!scene) return;
-    if (!sg_mirrorBackgroundedScenes) sg_mirrorBackgroundedScenes = [NSHashTable weakObjectsHashTable];
-    BOOL backgrounded = [note.name isEqualToString:UISceneDidEnterBackgroundNotification];
-    if (backgrounded) [sg_mirrorBackgroundedScenes addObject:scene];
-    else [sg_mirrorBackgroundedScenes removeObject:scene];
-    if (mirrorWindowScene(self.window) == scene) [self sgr_updateDownloadTimer];
+- (void)sgr_downloadActivityChanged:(NSNotification *)note {
+    if (!note.object || SGRWindowScene(self.window) == note.object) [self sgr_updateDownloadTimer];
 }
 
 - (void)sgr_updateDownloadTimer {
@@ -1187,8 +1156,17 @@ static BOOL mirrorSceneBackgrounded(UIView *view) {
     }
     [self feedFrom:self.source];
     if (!SGRSourceEnabled(self.source)) return;
+    if (self.sgr_pinnedPage) {
+        UIViewController *sheet = self.sgr_pinnedSheet;
+        if (sheet.isBeingDismissed || (sheet && self.sgr_menuClosing)) {
+            // The page is already tappable, but UIKit cannot present over its departing sheet.
+            if (self.menuLayoutKey) self.sgr_reopenSource = self.source;
+            return;
+        }
+        if (SGRPinnedMoreRecentButton() == self || sheet.isBeingPresented || sheet.presentingViewController) return;
+        SGRPinnedMoreNoteTap(self);
+    }
     if ([self.source.accessibilityIdentifier hasPrefix:SGAlbumQueueButtonPrefix]) SGAlbumQueueMarkSource(self.source);
-    if (self.sgr_pinnedPage) SGRPinnedMoreNoteTap(self);
     SGRActivate(self.source);
     if ([self.source.accessibilityIdentifier isEqual:@"Components.UI.ShuffleButton"]) [self feedFrom:self.source];
     // The word is watched where Spotify writes it, but a button that rebuilds its content on the state it
@@ -1218,20 +1196,18 @@ static const CGFloat kCornerSide = 16;
 //
 // Claimed by the tap itself (-sgr_tap), just before it fires Spotify's ⋯, so a sheet Spotify puts up from that
 // call finds the claim; a press let go off the button, which fires nothing, claims nothing either.
-static __weak UIView *sg_morePage;
+static char kPinnedMenuButton;
 static __weak SGRMirrorButton *sg_moreButton;
 static NSTimeInterval sg_moreTappedAt;
 
 void SGRPinnedMoreNoteTap(UIView *view) {
     SGRMirrorButton *button = [view isKindOfClass:SGRMirrorButton.class] ? (SGRMirrorButton *)view : nil;
-    sg_morePage = button.sgr_pinnedPage;
     sg_moreButton = button;
     sg_moreTappedAt = CACurrentMediaTime();
 }
 
 UIView *SGRPinnedMoreRecentPage(void) {
-    if (!sg_morePage || CACurrentMediaTime() - sg_moreTappedAt > SGRPinnedMoreWindow) return nil;
-    return sg_morePage;
+    return SGRPinnedMoreRecentButton().sgr_pinnedPage;
 }
 
 SGRMirrorButton *SGRPinnedMoreRecentButton(void) {
@@ -1239,8 +1215,41 @@ SGRMirrorButton *SGRPinnedMoreRecentButton(void) {
     return sg_moreButton;
 }
 
-void SGRPinnedMoreTaken(void) {
+void SGRPinnedMoreTaken(UIViewController *presented, UIViewController *sheet) {
+    SGRMirrorButton *button = SGRPinnedMoreRecentButton();
+    SGRMirrorButton *prior = objc_getAssociatedObject(sheet, &kPinnedMenuButton);
+    if (!button || (prior.sgr_pinnedSheet && prior.sgr_pinnedChild == sheet)) return;
+    button.sgr_pinnedSheet = presented;
+    button.sgr_pinnedChild = sheet;
+    button.sgr_menuClosing = NO;
+    button.sgr_reopenSource = nil;
+    if (sheet) objc_setAssociatedObject(sheet, &kPinnedMenuButton, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     sg_moreButton = nil;
+}
+
+void SGRPinnedMoreClosing(UIViewController *sheet) {
+    SGRMirrorButton *button = objc_getAssociatedObject(sheet, &kPinnedMenuButton);
+    button.sgr_menuClosing = YES;
+}
+
+void SGRPinnedMoreEnded(UIViewController *presented, UIViewController *sheet) {
+    SGRMirrorButton *button = objc_getAssociatedObject(sheet, &kPinnedMenuButton);
+    if (button.sgr_pinnedSheet != presented || button.sgr_pinnedChild != sheet) return;
+    UIView *source = button.sgr_reopenSource;
+    button.sgr_menuClosing = NO;
+    button.sgr_reopenSource = nil;
+    button.sgr_pinnedSheet = nil;
+    button.sgr_pinnedChild = nil;
+    objc_setAssociatedObject(sheet, &kPinnedMenuButton, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (source) dispatch_async(dispatch_get_main_queue(), ^{
+        if (button.window && !button.hidden && button.source == source && !button.sgr_pinnedSheet && !SGRPinnedMoreRecentButton())
+            [button sgr_tap];
+    });
+}
+
+UIView *SGRPinnedMorePageForSheet(UIViewController *sheet) {
+    SGRMirrorButton *button = objc_getAssociatedObject(sheet, &kPinnedMenuButton);
+    return button.sgr_pinnedSheet && button.sgr_pinnedChild == sheet ? button.sgr_pinnedPage : nil;
 }
 
 // Over the page's list and its header both, and put back on top whenever Spotify adds to the page.
@@ -1296,6 +1305,30 @@ static CGFloat pinnedTop(UIView *page, UINavigationBar *bar) {
     return top;
 }
 
+static void forEachBarButton(UIView *view, void (^visit)(UIView *)) {
+    if ([view isKindOfClass:SGClassOnce(NSClassFromString(@"_UINavigationBarTitleControl"))]) return;
+    if ([view isKindOfClass:SGClassOnce(NSClassFromString(@"_UIButtonBarButton"))]) {
+        visit(view);
+        return;
+    }
+    for (UIView *child in view.subviews) forEachBarButton(child, visit);
+}
+
+static void fitPinnedLine(UIView *title, UILabel *text, BOOL fitted) {
+    if (fitted && text.lineBreakMode != NSLineBreakByTruncatingTail) text.lineBreakMode = NSLineBreakByTruncatingTail;
+    if (title == text) return;
+    CGRect line = text.frame;
+    line.origin.x = title.bounds.origin.x;
+    line.size.width = title.bounds.size.width;
+    if (!CGRectEqualToRect(line, text.frame)) text.frame = line;
+}
+
+void SGRLayoutPinnedTitleLine(UIView *title) {
+    if (!objc_getAssociatedObject(title, &kFittedFrameKey)) return;
+    UILabel *text = (id)SGRChildOfClass(title, UILabel.class);
+    if (text) fitPinnedLine(title, text, YES);
+}
+
 static void fitPinnedTitle(UIView *page, UIView *title, UILabel *text) {
     UIView *bar = title.superview;
     SGRDetailTitle *detail = objc_getAssociatedObject(page, &kDetailKey);
@@ -1322,9 +1355,8 @@ static void fitPinnedTitle(UIView *page, UIView *title, UILabel *text) {
         CGFloat back = kCornerSide + SGRGlassCircleSize + SGRGrid;
         if (rtl) end -= back;
         else start += back;
-        Class buttonClass = NSClassFromString(@"_UIButtonBarButton");
-        if (navigationBar) SGForEachView(navigationBar, ^(UIView *button) {
-            if (![button isKindOfClass:buttonClass] || CGRectIsEmpty(SGRVisibleRectInWindow(button))) return;
+        if (navigationBar) forEachBarButton(navigationBar, ^(UIView *button) {
+            if (CGRectIsEmpty(SGRVisibleRectInWindow(button))) return;
             CGRect buttonFrame = SGFrameIn(button, page);
             if (CGRectGetMidX(buttonFrame) < CGRectGetMidX(frame)) start = MAX(start, CGRectGetMaxX(buttonFrame) + SGRGrid);
             else end = MIN(end, CGRectGetMinX(buttonFrame) - SGRGrid);
@@ -1347,20 +1379,12 @@ static void fitPinnedTitle(UIView *page, UIView *title, UILabel *text) {
         }
         frame.origin.x = start;
         frame.size.width = width;
-        if (text.lineBreakMode != NSLineBreakByTruncatingTail) text.lineBreakMode = NSLineBreakByTruncatingTail;
     }
-    if (!CGRectEqualToRect(title.frame, frame)) {
-        BOOL fills = title != text && text.frame.origin.x == title.bounds.origin.x && text.frame.size.width == title.bounds.size.width;
-        title.frame = frame;
-        if (fills) {
-            CGRect line = text.frame;
-            line.origin.x = title.bounds.origin.x;
-            line.size.width = title.bounds.size.width;
-            if (!CGRectEqualToRect(line, text.frame)) text.frame = line;
-        }
-    }
+    if (!CGRectEqualToRect(title.frame, frame)) title.frame = frame;
+    BOOL fitted = !CGRectEqualToRect(original, title.frame);
+    if (fitted || saved) fitPinnedLine(title, text, fitted);
     if (owned) return;
-    if (CGRectEqualToRect(original, title.frame)) {
+    if (!fitted) {
         if (saved) objc_setAssociatedObject(title, &kFittedFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else if (!saved || !CGRectEqualToRect(saved.firstObject.CGRectValue, original) ||
                !CGRectEqualToRect(saved.lastObject.CGRectValue, title.frame)) {
@@ -1421,15 +1445,18 @@ void SGRLayoutCompactTitle(UIView *page, SGRHeaderInfo *info, NSString *name, UI
         SGRLayoutBarShade(label, bar != nil || info.showActions);
     }
     if (!bar) return;
-    UILabel *text = (id)state.local;
-    if (![text isDescendantOfView:bar] || ![text.text isEqual:name]) {
-        releaseTitle(text);
+    UIView *title = state.local;
+    UILabel *text = [title isKindOfClass:UILabel.class] ? (id)title : (id)SGRChildOfClass(title, UILabel.class);
+    if (!name.length || ![title isDescendantOfView:bar] || ![text.text isEqual:name]) {
         text = name.length ? (id)SGFirstView(bar, ^BOOL(UIView *v) {
             return [v isKindOfClass:UILabel.class] && [((UILabel *)v).text isEqual:name];
         }) : nil;
-        state.local = text;
+        // HeaderNavigationBar fades and fits the Encore wrapper, not its line.
+        title = SGBelowiOS26() && [text.superview isKindOfClass:SGClassOnce(NSClassFromString(@"SPTEncoreLabel"))]
+            ? text.superview : text;
+        state.local = title;
     }
-    if (text && !owns) fitPinnedTitle(page, text, text);
+    if (text && !owns) fitPinnedTitle(page, title, text);
     [state update];
 }
 
@@ -1443,39 +1470,51 @@ static UILabel *compactTitleOn(UIView *page) {
     return [detail.info isDescendantOfView:page] ? detail.compact : nil;
 }
 
+static UILabel *navigationLabel(UIView *control) {
+    static char key;
+    return (id)SGFindRemembered(control, &key, ^BOOL(UIView *v) { return [v isKindOfClass:UILabel.class]; });
+}
+
 BOOL SGRLayoutNavigationTitle(UINavigationController *navigation, UIView *control) {
     if (![control isDescendantOfView:navigation.navigationBar]) return NO;
-    // The forwarding wrapper lays its label out after the title control's pass.
-    UILabel *text = (id)SGFirstView(control, ^BOOL(UIView *v) { return [v isKindOfClass:UILabel.class]; });
     id<UIViewControllerTransitionCoordinator> transition = navigation.transitionCoordinator;
     if (transition) {
         // UIKit may build fresh controls for either endpoint. Don't bind the shared bar until it settles.
         UIViewController *from = [transition viewControllerForKey:UITransitionContextFromViewControllerKey];
         UIViewController *to = [transition viewControllerForKey:UITransitionContextToViewControllerKey];
-        return [text.text isEqual:compactTitleOn(pinnedPage(from)).text] ||
-               [text.text isEqual:compactTitleOn(pinnedPage(to)).text];
+        UILabel *leaving = compactTitleOn(pinnedPage(from)), *entering = compactTitleOn(pinnedPage(to));
+        if (!leaving && !entering) return NO;
+        UILabel *text = navigationLabel(control);
+        return [text.text isEqual:leaving.text] || [text.text isEqual:entering.text];
     }
     UIViewController *owner = navigation.topViewController;
     if (!owner) return NO;
     pinnedTitleOn(owner).layoutHost = control;
     UIView *page = pinnedPage(owner);
-    SGRDetailTitle *detail = objc_getAssociatedObject(page, &kDetailKey);
+    static char kHadPinnedPage;
+    BOOL restoring = objc_getAssociatedObject(control, &kHadPinnedPage) != nil;
+    if (!page && !restoring) return NO;
+    if ((page != nil) != restoring)
+        objc_setAssociatedObject(control, &kHadPinnedPage, page ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UILabel *compact = compactTitleOn(page);
-    if (!text || compact) detail = nil;
+    SGRDetailTitle *detail = objc_getAssociatedObject(page, &kDetailKey);
+    BOOL enabled = SGEnabled(SGRKeyPageTitleWhenScrolled);
+    BOOL conceal = compact || (!enabled && detail);
+    UILabel *text = !compact && (!page || enabled) ? navigationLabel(control) : nil;
+    if (!text) detail = nil;
     SGRDetailTitle *previous = objc_getAssociatedObject(control, &kControlOwnerKey);
     if (previous != detail) {
         if (previous.navigation == control) previous.navigation = nil;
         releaseTitle(control);
         objc_setAssociatedObject(control, &kControlOwnerKey, detail, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (compact) {
-        fitPinnedTitle(page, compact, compact);
-        return YES;
-    }
+    if (compact && enabled) fitPinnedTitle(page, compact, compact);
+    if (conceal) return YES;
     if (!text) return NO;
     detail.navigation = control;
     [detail update];
     if (!page && !objc_getAssociatedObject(text, &kFittedFrameKey)) return NO;
+    // The forwarding wrapper lays its label out after the title control's pass.
     UIView *wrapper = text.superview;
     if (wrapper != control) {
         __weak UILabel *weakText = text;

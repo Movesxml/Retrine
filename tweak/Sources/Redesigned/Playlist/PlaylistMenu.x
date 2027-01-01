@@ -20,9 +20,7 @@
 // language that goes stale the day Spotify adds a row -- the same trap the album's footer and the artist's
 // sections are written to avoid. Spotify keeps its rows; the mod adds to them.
 //
-// Which sheet is the playlist's: the ⋯ that opened it is the redesign's own pinned button
-// (Kit/SGRActionRow.h), so it records its page as it is tapped and a sheet that appears within
-// SGRPinnedMoreWindow of that belongs to it. Under the native look nothing pins a ⋯ and nothing here runs.
+// The pinned ⋯ hands its page to the exact sheet taken over by the system menu.
 //
 // What each row does is fire Spotify's own pill, so the action, the sheet Sort opens and the state Mix
 // keeps are all Spotify's; the words are read off the pills for the same reason. The pills sit in a list
@@ -127,14 +125,38 @@ static void pillsIn(UIView *toolbar, UIView **sort, UIView **mix, UIView **edit)
     if (edit) *edit = foundEdit;
 }
 
-BOOL SGRPlaylistHeaderHasSort(UIView *page) {
-    return NO;
-}
+static UIView *curationIn(UIView *page);
+
+@interface SGRPlaylistSortBinding : NSObject
+@property(nonatomic, weak) UIView *button;
+@end
+@implementation SGRPlaylistSortBinding
+@end
 
 void SGRPlaylistTakeSort(UIView *page, UIView *button) {
-    if (page && button && objc_getAssociatedObject(page, &kSortKey) != button) {
-        objc_setAssociatedObject(page, &kSortKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!page) return;
+    if (![button isDescendantOfView:page]) button = nil;
+    SGRPlaylistSortBinding *binding = objc_getAssociatedObject(page, &kSortKey);
+    if (button ? binding.button == button : !binding) return;
+    if (button) {
+        binding = [SGRPlaylistSortBinding new];
+        binding.button = button;
+    } else binding = nil;
+    objc_setAssociatedObject(page, &kSortKey, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static UIView *headerSort(UIView *page) {
+    SGRPlaylistSortBinding *binding = objc_getAssociatedObject(page, &kSortKey);
+    UIView *button = binding.button;
+    if (binding && ![button isDescendantOfView:page]) {
+        SGRPlaylistTakeSort(page, nil);
+        return nil;
     }
+    return button;
+}
+
+static UIView *currentSort(UIView *page, UIView *pill) {
+    return headerSort(page) ?: ([pill isDescendantOfView:page] ? pill : nil);
 }
 
 // The cell that carries the curation row, as it lays out. Held from the page rather than from the cell: the
@@ -317,8 +339,19 @@ void SGRPlaylistTakeCuration(UIView *cell) {
             SGRPlaylistOpenEditSheet(uri, name, desc, anchor, nativeAction);
         };
     } else {
-        UIView *pill = row.pill;
+        BOOL sorting = row == _sort;
+        UIView *sortPage = sorting ? self.page : nil;
+        UIView *action = sorting ? nil : row.pill;
         fire = ^{
+            UIView *pill = action;
+            if (sorting) {
+                if (!sortPage) return;
+                pill = headerSort(sortPage);
+                if (!pill) {
+                    pillsIn(curationIn(sortPage), &pill, NULL, NULL);
+                    if (![pill isDescendantOfView:sortPage]) return;
+                }
+            }
             SGRActivate(pill);
             static BOOL logged;
             if (!logged) {
@@ -347,42 +380,42 @@ static UITableView *tableIn(UIView *root, int depth) {
     return nil;
 }
 
-// The curation row of the page: the one held from the cell's own pass while it is still in a window, and
+// The curation row of the page: the one held from the cell's own pass while it is still on this page, and
 // otherwise the one on the page now. A page opened and left alone can reach the sheet before the cell has
 // ever run a pass, since a collection view lays out only what it has to draw, and that kept Mix off the sheet
 // until the menu had been opened a few times (device 2026-09-20). And once Spotify rebuilds the header's
 // cells, the held row is out of the window and its Mix pill reads and fires nothing: the row went missing,
 // or stayed and did nothing. The walk is the page's live views, the cells on screen and no more, and only
-// when the held row is out of the window; the held row is what is left when the walk finds none.
+// when the held row is off the page; the held row is what is left when the walk finds none.
 static UIView *curationIn(UIView *page) {
     UIView *held = objc_getAssociatedObject(page, &kToolbarKey);
-    if (held.window) return held;
+    if ([held isDescendantOfView:page]) return held;
     UIView *found = SGRFindByIdentifier(page, SGRPlaylistCurationIdentifier, NULL);
     if (!found) return held;
     if (found != held) objc_setAssociatedObject(page, &kToolbarKey, found, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return found;
 }
 
-// The page this sheet belongs to, decided once and only from the ⋯ that opened it. What the page has to
-// show is decided pass by pass below, never here: a sheet turned down because the page was not ready yet
-// would stay turned down for as long as it was open.
-static UIView *pageFor(UIViewController *menu) {
-    id decided = objc_getAssociatedObject(menu, &kDecidedKey);
-    if (decided) return decided == NSNull.null ? nil : decided;
-    UIView *page = SGRPinnedMoreRecentPage();
-    objc_setAssociatedObject(menu, &kDecidedKey, page ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return page;
-}
-
-static void install(UIViewController *menu) {
+void SGRPlaylistMenuInstall(UIViewController *menu) {
     UIView *root = menu.viewIfLoaded;
-    UIView *page = root ? pageFor(menu) : nil;
-    if (!page) return;
+    UIView *page = SGRPinnedMorePageForSheet(menu);
+    SGRMenuBlock *block = objc_getAssociatedObject(menu, &kBlockKey);
+    if (!page) {
+        if (block) {
+            UITableView *table = tableIn(root, 0);
+            if (table.tableHeaderView == block) table.tableHeaderView = nil;
+            if (table.tableFooterView == block) table.tableFooterView = nil;
+            objc_setAssociatedObject(menu, &kBlockKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (objc_getAssociatedObject(menu, &kDecidedKey))
+            objc_setAssociatedObject(menu, &kDecidedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!root || objc_getAssociatedObject(menu, &kDecidedKey)) return;
     UITableView *table = tableIn(root, 0);
     CGFloat width = table.bounds.size.width;
     if (!table || width <= 0) return;
     // Spotify already uses the header on some sheets; there the rows go under its own instead.
-    SGRMenuBlock *block = objc_getAssociatedObject(menu, &kBlockKey);
     BOOL inFooter = block ? [objc_getAssociatedObject(block, &kBlockKey) boolValue] : NO;
     if (!block) {
         BOOL headerFree = !table.tableHeaderView || table.tableHeaderView.bounds.size.height < 1;
@@ -405,7 +438,7 @@ static void install(UIViewController *menu) {
     UIView *curation = curationIn(page);
     pillsIn(curation, &sort, &mix, &edit);
     UIView *select = SGRPlaylistClosesCuration() ? SGRFindByIdentifier(curation, kSelectIdentifier, &kSelectKey) : nil;
-    sort = objc_getAssociatedObject(page, &kSortKey) ?: sort;
+    sort = currentSort(page, sort);
     BOOL showSortMix = SGEnabled(SGRKeyPlaylistMenuSortMix);
     BOOL canEdit = SGRPlaylistPageEditInfo(page, NULL, NULL, NULL, NULL);
     block.page = page;
@@ -434,7 +467,7 @@ static void install(UIViewController *menu) {
 %hook _TtC24ContextMenu_InternalImpl25ContextMenuViewController
 - (void)viewDidLayoutSubviews {
     %orig;
-    install((UIViewController *)self);
+    SGRPlaylistMenuInstall((UIViewController *)self);
 }
 %end
 

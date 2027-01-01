@@ -34,6 +34,7 @@
 #import "Shared/ArtistProfile/SGArtistIdentity.h"
 #import "Shared/ArtistProfile/SGArtistProfileClip.h"
 #import "Shared/ArtistProfile/SGArtistProfileMenu.h"
+#import "Shared/ImageFraming/SGImageFraming.h"
 static char kBoundHeroKey;
 #ifndef SG_ARTIST_HEADER_ARTWORK_TEST
 #import "Shared/ArtistProfile/SGArtistAIBadge.h"
@@ -106,6 +107,7 @@ static char kPageHeaderKey, kBarFootKey;
 @interface SGRArtistHeaderReference : NSObject
 @property (nonatomic, weak) UIView *header;
 @property (nonatomic, copy) NSString *artist;   // what the last pass found, for SGRArtistPageArtistDidChange
+@property (nonatomic, copy) NSString *displayName;
 @property (nonatomic) BOOL disclosed;
 @end
 @implementation SGRArtistHeaderReference @end
@@ -114,6 +116,7 @@ static char kPageHeaderKey, kBarFootKey;
 @property (nonatomic, weak) UIView *owner;
 @property (nonatomic, weak) UIView *tabs;
 @property (nonatomic, weak) UIView *container;
+@property (nonatomic, weak) UIView *foreground;
 @property (nonatomic, weak) SGRHeaderInfo *info;
 @property (nonatomic) BOOL active;
 @property (nonatomic) BOOL disabledContainer;
@@ -121,6 +124,18 @@ static char kPageHeaderKey, kBarFootKey;
 - (void)restoreTabs;
 - (void)teardown;
 @end
+
+%group SGRArtistBarTouches
+%hook SGRArtistBarContainer
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = %orig;
+    SGRArtistTabsShift *state = objc_getAssociatedObject(self, &kTabsShiftKey);
+    UIView *bar = state.foreground;
+    return bar && ![hit isDescendantOfView:bar] ? nil : hit;
+}
+%end
+%end
+
 @implementation SGRArtistTabsShift
 - (void)setStackHosted:(BOOL)stackHosted {
     // PCFF forwards touches to HeaderContainer before hit-testing the stack that now owns the controls.
@@ -141,6 +156,7 @@ static char kPageHeaderKey, kBarFootKey;
 }
 - (void)teardown {
     [self setStackHosted:NO];
+    _foreground = nil;
     [self restoreTabs];
     UIView *container = _container;
     SGRHeaderInfo *info = _info;
@@ -578,6 +594,9 @@ static BOOL adaptivePhotoOn(void) {
         media = _shape.bounds;
     }
     _picture.frame = media;
+    NSString *uri = SGArtistIdentity(_profileHeader);
+    [SGImageFramingOverlay applyTo:_picture image:_localClip ? nil : _picture.image kind:SGImageFramingArtist uri:uri];
+    _motion.framingURI = uri;
     _motion.frame = media;
     [_veil artDidLayOut];
     [CATransaction commit];
@@ -622,6 +641,7 @@ static BOOL adaptivePhotoOn(void) {
         [_picture.layer addAnimation:fade forKey:@"contents"];
     }
     _picture.image = image;
+    [self setNeedsLayout];
     [self sgr_updateArtworkColor];
 }
 
@@ -666,7 +686,7 @@ static BOOL adaptivePhotoOn(void) {
     if (cell && (!page || SGRArtistPageOf(cell) != page)) return;
     UIView *previous = _profileHeader;
     if (previous && previous != header && objc_getAssociatedObject(previous, &kBoundHeroKey) == self) {
-        SGArtistProfileBind(previous, nil, nil, nil, nil);
+        SGArtistProfileBind(previous, nil, nil, nil, nil, nil);
         objc_setAssociatedObject(previous, &kBoundHeroKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (header && previous != header) objc_setAssociatedObject(header, &kBoundHeroKey, self, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -962,6 +982,7 @@ void SGRArtistSupplyBiography(UIView *page, NSString *biography) {
     SGRArtistHeaderReference *reference = objc_getAssociatedObject(page, &kPageHeaderKey);
     if (![reference.artist isEqual:SGRArtistPageArtist(page, NULL)]) return;
     BOOL disclosed = SGArtistAIDisclosed(biography);
+    if (disclosed) SGArtistPageDetectedAI(reference.artist);
     if (disclosed == reference.disclosed) return;
     reference.disclosed = disclosed;
     [reference.header setNeedsLayout];
@@ -1044,7 +1065,16 @@ static void applyHeader(UIView *header, BOOL full) {
         objc_setAssociatedObject(container, &kContainerHeightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     });
     SGRArtistTabsShift *shiftState = tabsShiftState(header, container, info);
-    [shiftState setStackHosted:host != container];
+    // Before iOS 26 Back lives under HeaderContainer. PCFF must still pass
+    // the rest of the header through to the stack's actions and title.
+    shiftState.foreground = host != container && SGBelowiOS26() ? bar : nil;
+    if (shiftState.foreground) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            %init(SGRArtistBarTouches, SGRArtistBarContainer = container.class);
+        });
+    }
+    [shiftState setStackHosted:host != container && !shiftState.foreground];
     mountInfo(info, container, host, tabs);
     CGRect room = SGRHeaderRoom(container);
     if (sideways) {
@@ -1060,6 +1090,18 @@ static void applyHeader(UIView *header, BOOL full) {
     UIView *listeners = showListeners ? SGRFindByIdentifier(header, @"Components.Header.UI.Metadata", &kMetaKey) : nil;
     NSString *name = SGRFirstLabelText(title) ?: SGRFirstLabelText(bar);
     NSString *listenersText = SGRFirstLabelText(listeners);
+    UIView *button = SGRFindByIdentifier(header, @"Components.UI.ContextMenuButton*", &kMoreKey);
+    NSString *pageArtist = SGRArtistURI(page, button.accessibilityIdentifier);
+    if (pageArtist != reference.artist && ![pageArtist isEqual:reference.artist]) {
+        reference.artist = pageArtist;
+        reference.disclosed = NO;
+        full = YES;
+        [NSNotificationCenter.defaultCenter postNotificationName:SGRArtistPageArtistDidChange object:page];
+    }
+    if (name != reference.displayName && ![name isEqual:reference.displayName]) {
+        reference.displayName = name;
+        [NSNotificationCenter.defaultCenter postNotificationName:SGRArtistPageNameDidChange object:page];
+    }
     BOOL wantHeaderLiked = !SGHidden(SGRKeyArtistHideLikedPill) && SGRArtistLikedStyleNow() == SGRArtistLikedStyleHeader;
     NSString *likedHeaderLabel = wantHeaderLiked ? SGRArtistLikedLabelForPage(page) : nil;
     if (likedHeaderLabel.length) {
@@ -1097,16 +1139,8 @@ static void applyHeader(UIView *header, BOOL full) {
         info.titleGeometryChanged = ^{ [weakHeader setNeedsLayout]; };
         objc_setAssociatedObject(header, &kLogoBindingKey, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    UIView *button = SGRFindByIdentifier(header, @"Components.UI.ContextMenuButton*", &kMoreKey);
-    NSString *pageArtist = SGRArtistURI(page, button.accessibilityIdentifier);
     [binding bindURI:header.window ? pageArtist : nil name:name];
     SGRArtistLogoEffectApply(info);
-    if (pageArtist != reference.artist && ![pageArtist isEqual:reference.artist]) {
-        reference.artist = pageArtist;
-        reference.disclosed = NO;
-        full = YES;
-        [NSNotificationCenter.defaultCenter postNotificationName:SGRArtistPageArtistDidChange object:page];
-    }
     // Play's glyph and word are drawn in the field's color, which lands whenever the photo's has been read.
     UIColor *fieldColor = SGRArtistFieldColor(container);
     full |= ![fieldColor isEqual:info.handedPlayColor];
@@ -1114,9 +1148,10 @@ static void applyHeader(UIView *header, BOOL full) {
     full |= !info.rowFound;
     if (full) {
         BOOL enabled = SGEnabled(SGKeyArtistAIBadge);
-        BOOL nativeBadge = enabled && SGFirstView(header, ^BOOL(UIView *part) {
+        BOOL nativeBadge = SGFirstView(header, ^BOOL(UIView *part) {
             return SGArtistAINativeMarker(part.accessibilityIdentifier) || SGArtistAINativeMarker(part.accessibilityLabel);
         }) != nil;
+        if (nativeBadge) SGArtistPageDetectedAI(pageArtist);
         info.showsArtistAI = enabled && SGArtistIsAI(pageArtist, [NSUserDefaults.standardUserDefaults dictionaryForKey:SGKeyArtistAIOverrides],
             nativeBadge, reference.disclosed);
         if (enabled && info.chooseLogo && !info.titleMenu) {
@@ -1205,9 +1240,12 @@ static void applyHeader(UIView *header, BOOL full) {
     // PCFF forwards hits to the content stack. Its scrolling overlay is a sibling, not a touch ancestor.
     __weak UIView *weakHeader = header;
     [hero updateAppleArtwork:header name:name];
-    SGArtistProfileBind(header, hero, page, info, ^{
+    SGArtistProfileBind(header, hero, page, info, hero.picture, ^{
         UIView *live = weakHeader;
-        if (live) applyHeader(live, YES);
+        if (live) {
+            applyHeader(live, YES);
+            [objc_getAssociatedObject(live, &kBoundHeroKey) setNeedsLayout];
+        }
     });
     hero.accessibilityElementsHidden = !hero.isAccessibilityElement;
     hero.accessibilityLabel = name;

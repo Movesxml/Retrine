@@ -16,6 +16,7 @@
 static BOOL sg_testMasterOn;
 static SGPlayerOutputWatcher sg_testWatcher;
 static SGPlayerOutputEffects sg_testEffects;
+static dispatch_semaphore_t detached;
 static SGPlayerOutputProcessor sg_testReader;
 static int sg_setEffectsCalls, sg_setReaderCalls;
 static BOOL sg_engineAlive;
@@ -28,6 +29,7 @@ NSArray<NSNumber *> *SGDSPGains(NSString *key) { return @[]; }
 const double SGDSPEqualizerFrequencies[15] = {25,40,63,100,160,250,400,630,1000,1600,2500,4000,6300,10000,16000};
 const double SGDSPCompanderFrequencies[7] = {95,200,400,800,1600,3200,6400};
 void SGAutoEqOutputChanged(NSString *uid, NSString *name) {}
+BOOL SGDSPFollowingPreset(void) { return NO; }
 NSString *SGDSPLibraryPath(NSString *effect, NSString *name) { return nil; }
 NSArray<NSString *> *SGDSPEffectSwitches(void) { return @[]; }
 NSArray<NSString *> *SGDSPReverbPresetNames(void) { return @[@"Small"]; }
@@ -41,7 +43,11 @@ NSString *SGL(NSString *key, NSString *fallback) { return fallback; }
 BOOL SGPlayerWatchMusicOutput(SGPlayerOutputWatcher w) { sg_testWatcher = w; return YES; }
 BOOL SGPlayerMusicOutputRunning(void) { return YES; }
 void SGPlayerSetOutputControl(BOOL on, double gainDB, double thresholdDB, double releaseMS) {}
-void SGPlayerSetOutputEffects(SGPlayerOutputEffects e) { sg_testEffects = e; ++sg_setEffectsCalls; }
+void SGPlayerSetOutputEffects(SGPlayerOutputEffects e) {
+    sg_testEffects = e;
+    ++sg_setEffectsCalls;
+    if (!e && detached) dispatch_semaphore_signal(detached);
+}
 void SGPlayerSetOutputReader(SGPlayerOutputProcessor r) { sg_testReader = r; ++sg_setReaderCalls; }
 void SGPlayerSetOutputProcessing(SGPlayerOutputEffects e, SGPlayerOutputProcessor r) {
     SGPlayerSetOutputEffects(e);
@@ -85,6 +91,10 @@ void SGDSPEngineProcess(SGDSPEngine *e, float *left, float *right, uint32_t fram
 }
 void SGDSPEngineProcessEffects(SGDSPEngine *e, float *left, float *right, uint32_t frames) {
     for (uint32_t i = 0; i < frames; ++i) { left[i] *= sg_engineGain; right[i] *= sg_engineGain; }
+}
+bool SGDSPEngineProcessLive(SGDSPEngine *e, float *left, float *right, uint32_t frames, bool disabling) {
+    if (!disabling) SGDSPEngineProcessEffects(e, left, right, frames);
+    return disabling;
 }
 
 static OSStatus mockGetFormat(AudioUnit u, AudioUnitPropertyID p, AudioUnitScope s, AudioUnitElement el, void *data, UInt32 *size) {
@@ -140,9 +150,12 @@ int main(void) {
         sg_testReader(&flags, 64, &buf.list);
         HARNESS_CHECK(readerCalls == 2 && fabsf(readerLastSample - 0.4f) < 1e-5f);
 
-        // Toggle master effects OFF -> effects cleared to NULL; reader STAYS live with final PCM!
+        // Toggle master effects OFF -> finish the delayed tail before detaching; reader stays live.
         sg_testMasterOn = NO;
+        detached = dispatch_semaphore_create(0);
         dispatch_sync(applyQueue(), ^{ applyMaster(); });
+        HARNESS_CHECK(sg_testEffects && sg_testEffects(l, r, 64, 44100, 0));
+        HARNESS_CHECK(!dispatch_semaphore_wait(detached, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
         HARNESS_CHECK(sg_testEffects == NULL && sg_testReader == readOutput);
         for (int i = 0; i < 64; ++i) l[i] = r[i] = 0.6f;
         sg_testReader(&flags, 64, &buf.list);
@@ -205,7 +218,7 @@ static double entry;
 }
 - (void)seekTo:(double)seconds { [self seekTo:seconds relative:0 options:nil creatorTimestampPositionMs:0]; }
 - (id)skipToNextTrackWithOptions:(id)options track:(id)track loggingParams:(id)params { skipped = YES; return nil; }
-- (id)skipToNextTrackWithOptions:(id)options { return [self skipToNextTrackWithOptions:options track:nil loggingParams:nil]; }
+- (id)skipToNextTrackWithOptions:(id)options track:(id)track { return [self skipToNextTrackWithOptions:options track:track loggingParams:nil]; }
 - (id)skipToPreviousTrackWithOptions:(id)options track:(id)track loggingParams:(id)params { return nil; }
 @end
 
@@ -272,9 +285,13 @@ BOOL SGTransitionSettingsRead(SGTransitionSettings *settings) {
 void SGAutoMixAskStructure(NSString *from, NSString *to) {}
 NSString *SGAutoMixPairKey(SPTPlayerState *state) { return state.future.count ? @"a>b" : nil; }
 BOOL SGAutoMixPlanCurrent(SPTPlayerState *state, const SGAutoMixPair *draft, SGAutoMixPlan *plan) {
-    *plan = (SGAutoMixPlan){{100, 12}, 1};
+    *plan = (SGAutoMixPlan){.pair = {100, 12}, .seconds = 1};
     return YES;
 }
+BOOL SGAutoMixPlaybackPlan(SPTPlayerState *state, double position, uint64_t recent, SGAutoMixPlan *plan) {
+    return SGAutoMixPlanCurrent(state, NULL, plan);
+}
+NSNotificationName const SGKaraokeLinesKeptNotification = @"mix.lyrics";
 NSNotificationName const SGAutoMixPlayerOptionsDidChangeNotification = @"mix.options";
 NSNotificationName const SGTransitionSettingsDidChangeNotification = @"mix.settings";
 NSNotificationName const SGPlayerPlaybackLocationDidChangeNotification = @"location";
@@ -287,6 +304,7 @@ BOOL SGPlayerPlaybackIsRemote(void) { return NO; }
 id<SPTPlayer> SGPublishedPlayer(void) { return (id)player; }
 SPTPlayerTrack *SGPlayerUpNextIn(SPTPlayerState *state) { return state.future.firstObject; }
 void SGPlayerSetMixStage(SGPlayerMixStage value) { mix = value; }
+BOOL SGPlayerMusicOutputRestarting(void) { return NO; }
 BOOL SGPlayerMusicOutputRunning(void) { return YES; }
 AudioUnit SGPlayerMusicOutput(void) { return (AudioUnit)(uintptr_t)0xBBBB; }
 void SGRequireClasses(NSArray<NSString *> *c) {}
@@ -365,6 +383,7 @@ BOOL SGSingLoaderPrepareNeural(NSArray<NSURL *> *urls, void (^done)(BOOL loaded)
 void SGSingLoaderRelease(void) {}
 void SGSingLoaderReleaseParts(void) {}
 void SGSingLoaderPurge(NSString *why) {}
+void SGSingLoaderPurgeForHeat(dispatch_block_t recheck) {}
 void SGSingLoaderDropFast(NSString *why) {}
 
 #import "Sing.inc"

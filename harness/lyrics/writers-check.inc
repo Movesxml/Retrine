@@ -3,6 +3,14 @@
 
 extern NSNumber *SGHarnessContrast, *SGHarnessTransparency;
 
+// Catalyst gives the unscaled font back even for an Accessibility XL trait override; the cap is the page's own.
+static IMP systemWritersFont;
+static UIFont *writersAccessibilityFont(UIFontMetrics *metrics, SEL selector, UIFont *font, CGFloat most, UITraitCollection *traits) {
+    if ([traits.preferredContentSizeCategory isEqual:UIContentSizeCategoryAccessibilityExtraLarge])
+        return [font fontWithSize:MIN(most, 2 * font.pointSize)];
+    return ((UIFont *(*)(id, SEL, UIFont *, CGFloat, UITraitCollection *))systemWritersFont)(metrics, selector, font, most, traits);
+}
+
 static void writersChecks(UIWindow *window) {
     extern id SGPlayerState(void);
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -118,9 +126,13 @@ static void writersChecks(UIWindow *window) {
     check(fits(), @"a new lyric weight is the lyricists' too");
     view.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryAccessibilityExtraLarge;
     [view updateTraitsIfNeeded];
+    Method scaled = class_getInstanceMethod(UIFontMetrics.class,
+                                            @selector(scaledFontForFont:maximumPointSize:compatibleWithTraitCollection:));
+    systemWritersFont = method_setImplementation(scaled, (IMP)writersAccessibilityFont);
     [NSNotificationCenter.defaultCenter postNotificationName:UIContentSizeCategoryDidChangeNotification object:nil];
     HARNESS_AWAIT(names.font.pointSize > 26);
     check(names.font.pointSize < 39 && fits(), @"Dynamic Type grows the lyricists, still under a line's size");
+    method_setImplementation(scaled, systemWritersFont);
     SGRSetLyricsTextLook(SGRLyricsTextLyrics, SGRLyricsTextLookDefault(SGRLyricsTextLyrics));
     view.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryLarge;
 

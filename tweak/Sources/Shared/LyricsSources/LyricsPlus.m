@@ -98,8 +98,7 @@ SGLyricsResult *SGLyricsPlusResult(id root) {
     SGLyricsApplyAgents(lines, SGLyricsField(metadata, @"agents"));
     NSString *source = SGLyricsString(SGLyricsField(metadata, @"source"), 128);
     SGLyricsResult *result = SGLyricsResultWithLines(lines, source.length ? [@"LyricsPlus · " stringByAppendingString:source] : @"LyricsPlus");
-    id lyricists = SGLyricsField(metadata, @"lyricists") ?: SGLyricsField(metadata, @"lyricist");
-    if (lyricists) result.lyricists = SGLyricsWriterNames(lyricists);
+    result.lyricists = SGLyricsMetadataWriters(metadata);
     return result;
 }
 

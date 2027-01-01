@@ -3410,6 +3410,7 @@
 "settings.lyrics.use_beside_eevee.subtitle" = "Nur wenn die Songtexte von EeveeSpotify wirklich aus sind";
 "settings.lyrics.use_beside_eevee.title" = "Diese Quellen trotzdem nutzen";
 "settings.lyrics.while_open" = "Während die Songtexte geöffnet sind";
+"settings.lyrics.written_by" = "Songtext von %@";
 
 "settings.lyricslook.adjust" = "Stil anpassen";
 "settings.lyricslook.adjust.a11y" = "Anpassen";

@@ -1,9 +1,10 @@
 #import "LyricsSources.h"
+#import "LyricsWriters.h"
 
 // Keep the provider adapter separate from the standalone TTML parser.
-SGLyricsResult *SGTTMLResult(NSString *xml, BOOL wordTimed) {
+SGLyricsResult *SGTTMLResult(NSString *xml, BOOL wordTimed, id metadata) {
     NSArray<NSString *> *lyricists = nil;
-    NSArray<SGKaraokeLine *> *lines = SGTTMLRead(xml, &lyricists);
+    NSArray<SGKaraokeLine *> *lines = SGTTMLRead(xml, NO, metadata, &lyricists);
     if (!lines) return nil;
     SGLyricsResult *result = [SGLyricsResult new];
     result.synced = SGKaraokeLinesTiming(lines) != SGKaraokeTimingNone;

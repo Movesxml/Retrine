@@ -20,6 +20,7 @@
 #import <stdlib.h>
 #import <xlocale.h>
 #import "LyricsSources.h"
+#import "LyricsWriters.h"
 
 static NSString *translationLanguage(NSArray<NSString *> *languages, BOOL any);
 
@@ -161,10 +162,9 @@ typedef NS_ENUM(NSInteger, SGTTMLPart) {
     BOOL _isTranslation;
     NSUInteger _bgDepth, _annotationDepth, _elementDepth, _elements;
     BOOL _byModel, _untimed;
-    BOOL _inLyricists;
-    NSMutableString *_lyricistText;
-    BOOL _inSongwriters;
-    NSMutableString *_songwriterText;
+    NSUInteger _writerDepth;
+    NSMutableString *_writerText;
+    NSMutableArray<NSString *> *_writerList;
 }
 
 - (instancetype)init {
@@ -189,15 +189,6 @@ static NSString *attributeEnding(NSDictionary<NSString *, NSString *> *attribute
     return nil;
 }
 
-static NSArray<NSString *> *uniqueLyricists(NSArray<NSString *> *names) {
-    NSMutableOrderedSet<NSString *> *out = [NSMutableOrderedSet orderedSet];
-    for (NSString *name in names) {
-        NSString *trimmed = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (trimmed.length) [out addObject:trimmed];
-    }
-    return out.array;
-}
-
 // A <p>, or a <text> of the head, starts: both are read into the same containers.
 - (void)openLine {
     [_stack removeAllObjects];
@@ -218,36 +209,19 @@ static NSArray<NSString *> *uniqueLyricists(NSArray<NSString *> *names) {
         [parser abortParsing];
         return;
     }
-    if ([element isEqualToString:@"lyricists"]) {
-        _inLyricists = YES;
-        return;
-    }
-    if ([element isEqualToString:@"lyricist"] && _inLyricists) {
-        if (!_lyricistText) _lyricistText = [NSMutableString string];
-        [_lyricistText setString:@""];
-        return;
-    }
-    if ([element isEqualToString:@"songwriters"]) {
-        _inSongwriters = YES;
-        return;
-    }
-    if ([element isEqualToString:@"songwriter"] && _inSongwriters) {
-        if (!_songwriterText) _songwriterText = [NSMutableString string];
-        [_songwriterText setString:@""];
-        return;
-    }
-    if (([element isEqualToString:@"meta"] || [element hasSuffix:@":meta"]) && !_lyricistText && !_songwriterText) {
-        NSString *key = [attributeEnding(attributes, @"key") lowercaseString];
-        NSString *value = attributeEnding(attributes, @"value");
-        if (( [key isEqualToString:@"lyricist"] || [key isEqualToString:@"lyricists"]) &&
-            value.length && value.length <= 160 && self.lyricists.count < 32) {
-            [self.lyricists addObject:value];
-        } else if (( [key isEqualToString:@"songwriter"] || [key isEqualToString:@"songwriters"]) &&
-            value.length && value.length <= 160 && self.songwriters.count < 32) {
-            [self.songwriters addObject:value];
+    if (_annotationDepth || _writerDepth) return;
+    if (!_stack.count) {
+        NSString *local = [element componentsSeparatedByString:@":"].lastObject;
+        BOOL meta = [local isEqual:@"meta"];
+        NSString *key = meta ? attributeEnding(attributes, @"key").lowercaseString : local;
+        if ([key isEqual:@"lyricist"] || (meta && [key isEqual:@"lyricists"])) _writerList = _lyricists;
+        if ([key isEqual:@"songwriter"] || (meta && [key isEqual:@"songwriters"])) _writerList = _songwriters;
+        if (_writerList) {
+            _writerDepth = _elementDepth;
+            _writerText = [NSMutableString stringWithString:meta ? attributeEnding(attributes, @"value") ?: @"" : @""];
+            return;
         }
     }
-    if (_annotationDepth) return;
     if (_elementDepth == 1 && [element isEqualToString:@"tt"]) {
         _untimed = [attributes[@"lrc:timing"] isEqual:@"None"];
         for (NSString *name in attributes) {
@@ -311,12 +285,9 @@ static NSArray<NSString *> *uniqueLyricists(NSArray<NSString *> *names) {
 }
 
 - (void)parser:(NSXMLParser *)parser foundCharacters:(NSString *)characters {
-    if (_songwriterText) {
-        if (_songwriterText.length + characters.length <= 2048) [_songwriterText appendString:characters];
-        return;
-    }
-    if (_lyricistText) {
-        if (_lyricistText.length + characters.length <= 2048) [_lyricistText appendString:characters];
+    if (_writerDepth) {
+        if (_writerText.length + characters.length > SGLyricsMaxWriterLength) _writerText = nil;
+        else [_writerText appendString:characters];
         return;
     }
     if (!_stack.count) return;
@@ -337,24 +308,15 @@ static NSArray<NSString *> *uniqueLyricists(NSArray<NSString *> *names) {
 - (void)parser:(NSXMLParser *)parser didEndElement:(NSString *)element namespaceURI:(NSString *)uri
  qualifiedName:(NSString *)qualified {
     _elementDepth--;
-    if (_lyricistText && [element isEqualToString:@"lyricist"]) {
-        NSString *text = [_lyricistText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (text.length && text.length <= 160 && self.lyricists.count < 32) [self.lyricists addObject:text];
-        _lyricistText = nil;
-        return;
-    }
-    if (_songwriterText && [element isEqualToString:@"songwriter"]) {
-        NSString *text = [_songwriterText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (text.length && text.length <= 160 && self.songwriters.count < 32) [self.songwriters addObject:text];
-        _songwriterText = nil;
-        return;
-    }
-    if ([element isEqualToString:@"lyricists"]) {
-        _inLyricists = NO;
-        return;
-    }
-    if ([element isEqualToString:@"songwriters"]) {
-        _inSongwriters = NO;
+    if (_writerDepth) {
+        if (_elementDepth < _writerDepth) {
+            NSString *name = SGLyricsWriterName(_writerText);
+            if (name && _writerList.count < SGLyricsMaxWriters && ![_writerList containsObject:name])
+                [_writerList addObject:name];
+            _writerDepth = 0;
+            _writerText = nil;
+            _writerList = nil;
+        }
         return;
     }
     if (_annotationDepth) {
@@ -796,31 +758,20 @@ static SGTTMLReader *readerOf(NSString *xml, BOOL anyTranslation) {
     return reader;
 }
 
-NSArray<SGKaraokeLine *> *SGTTMLRead(NSString *xml, NSArray<NSString *> **lyricists) {
-    if (lyricists) *lyricists = nil;
-    SGTTMLReader *reader = readerOf(xml, NO);
-    if (!reader) return nil;
-    // Apple's TTML has no explicit lyricist list in the common case; its songwriters footer is
-    // the lyricist credit Apple Music shows. Prefer explicit <lyricists> metadata when a provider
-    // supplies both, so mixed songwriter lists cannot leak composers into the lyricist-only footer.
-    if (lyricists) *lyricists = uniqueLyricists(reader.lyricists.count ? reader.lyricists : reader.songwriters);
-    return reader.lines;
-}
-
-NSArray<SGKaraokeLine *> *SGTTMLReadForImport(NSString *xml, NSArray<NSString *> **lyricists) {
-    if (lyricists) *lyricists = nil;
+NSArray<SGKaraokeLine *> *SGTTMLDocument(NSString *xml, BOOL importing, NSArray **lyricists, NSArray **songwriters) {
     SGTTMLReader *reader = readerOf(xml, NO);
     // The listener chose this file: a translation in a language that is not the iPhone's is better than none of its own.
-    if (reader.translated && !SGLyricsTranslationLanguage() && !SGLyricsHasTranslations(reader.lines)) reader = readerOf(xml, YES);
-    if (!reader) return nil;
-    if (lyricists) *lyricists = uniqueLyricists(reader.lyricists.count ? reader.lyricists : reader.songwriters);
+    if (importing && reader.translated && !SGLyricsTranslationLanguage() && !SGLyricsHasTranslations(reader.lines))
+        reader = readerOf(xml, YES);
+    if (lyricists) *lyricists = reader.lyricists;
+    if (songwriters) *songwriters = reader.songwriters;
     return reader.lines;
 }
 
 NSArray<SGKaraokeLine *> *SGTTMLLines(NSString *xml) {
-    return SGTTMLRead(xml, NULL);
+    return SGTTMLDocument(xml, NO, NULL, NULL);
 }
 
 NSArray<SGKaraokeLine *> *SGTTMLLinesForImport(NSString *xml) {
-    return SGTTMLReadForImport(xml, NULL);
+    return SGTTMLDocument(xml, YES, NULL, NULL);
 }

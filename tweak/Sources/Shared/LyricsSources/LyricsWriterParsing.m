@@ -1,28 +1,22 @@
 #import "LyricsWriters.h"
 #import "LyricsSources.h"
 
-static const NSUInteger kSGMaxWriters = 32, kSGMaxWriterLength = 160;
-
-static NSString *sgWriterName(id value) {
-    if (![value isKindOfClass:NSString.class]) return nil;
-    NSString *name = [(NSString *)value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!name.length || name.length > kSGMaxWriterLength ||
-        [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return nil;
-    return name;
-}
-
 static void sgAddWriter(NSMutableOrderedSet<NSString *> *names, id value) {
-    NSString *name = sgWriterName(value);
-    if (name && names.count < kSGMaxWriters) [names addObject:name];
+    NSString *name = SGLyricsWriterName(value);
+    if (name && names.count < SGLyricsMaxWriters) [names addObject:name];
 }
 
 static NSArray<NSString *> *sgSplitWriters(NSString *text) {
     if (![text isKindOfClass:NSString.class] || !text.length || text.length > 8192) return @[];
     static NSCharacterSet *separators;
+    static NSRegularExpression *missing;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        separators = [NSCharacterSet characterSetWithCharactersInString:@"/、,，;；\r\n"];
+        separators = [NSCharacterSet characterSetWithCharactersInString:@"/／、,，;；\r\n"];
+        missing = [NSRegularExpression regularExpressionWithPattern:@"(?:^|(?<=[/／、,，;；\\r\\n]))\\h*N\\h*[/／]\\h*A\\h*(?=$|[/／、,，;；\\r\\n])"
+            options:NSRegularExpressionCaseInsensitive error:nil];
     });
+    text = [missing stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:@""];
     NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet orderedSet];
     for (NSString *part in [text componentsSeparatedByCharactersInSet:separators]) sgAddWriter(names, part);
     return names.array;
@@ -42,13 +36,18 @@ NSArray<NSString *> *SGLyricsWriterNames(id value) {
     for (id item in items) {
         if ([item isKindOfClass:NSString.class]) {
             for (NSString *name in sgSplitWriters(item)) {
-                if (names.count >= kSGMaxWriters) break;
+                if (names.count >= SGLyricsMaxWriters) break;
                 [names addObject:name];
             }
         } else sgAddWriter(names, item);
-        if (names.count >= kSGMaxWriters) break;
+        if (names.count >= SGLyricsMaxWriters) break;
     }
     return names.array;
+}
+
+NSArray<NSString *> *SGLyricsMetadataWriters(id metadata) {
+    id value = SGLyricsField(metadata, @"lyricists") ?: SGLyricsField(metadata, @"lyricist");
+    return [value isKindOfClass:NSArray.class] ? SGLyricsWriterNamesExact(value) : SGLyricsWriterNames(value);
 }
 
 NSString *SGLyricsWritersJoined(NSArray<NSString *> *names, NSString *language) {
@@ -59,16 +58,19 @@ NSString *SGLyricsWritersJoined(NSArray<NSString *> *names, NSString *language) 
     return [names componentsJoinedByString:separator];
 }
 
+static const NSUInteger kOpeningRows = 24;
+
 NSArray<NSString *> *SGLyricsWritersFromLRC(NSString *lrc) {
     if (![lrc isKindOfClass:NSString.class] || !lrc.length || lrc.length > 1024 * 1024) return @[];
     NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet orderedSet];
+    NSMutableArray *opening = [NSMutableArray array];
     for (NSString *raw in [lrc componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
         NSString *row = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
         if ([row hasPrefix:@"\ufeff"]) row = [row substringFromIndex:1];
         NSUInteger pos = 0;
         // Several ID tags can share one line ("[ti:…][ar:…][lr:…]"), so walk every bracket
         // before the first timestamp/lyric rather than reading only the first tag.
-        while (pos < row.length && names.count < kSGMaxWriters) {
+        while (pos < row.length && names.count < SGLyricsMaxWriters) {
             unichar c = [row characterAtIndex:pos];
             if ([NSCharacterSet.whitespaceCharacterSet characterIsMember:c]) { pos++; continue; }
             BOOL fullWidth = c == 0x3010;   // 【
@@ -84,106 +86,78 @@ NSArray<NSString *> *SGLyricsWritersFromLRC(NSString *lrc) {
             NSString *key = [[tag substringToIndex:colon.location]
                 stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
             // [au:] is the song's author and may be its composer; only [lr:] is the lyricist.
-            if (![key isEqual:@"lr"]) continue;
+            if (![key isEqual:@"lr"]) {
+                if ([key rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound &&
+                    ![@[@"ti", @"ar", @"au", @"by", @"al", @"offset", @"length", @"re", @"ve"] containsObject:key]) {
+                    pos = search.location - 1;
+                    break;
+                }
+                continue;
+            }
             NSString *value = [tag substringFromIndex:NSMaxRange(colon)];
             for (NSString *name in SGLyricsWriterNames(value)) {
-                if (names.count >= kSGMaxWriters) break;
+                if (names.count >= SGLyricsMaxWriters) break;
                 [names addObject:name];
             }
         }
+        if (pos < row.length && opening.count < kOpeningRows) [opening addObject:[row substringFromIndex:pos]];
     }
-    return names.array;
+    return names.count ? names.array : SGLyricsWritersFromCredits(opening, NSMakeRange(NSNotFound, 0));
 }
 
-static NSRegularExpression *sgCreditRows(void) {
-    static NSRegularExpression *rows;
+static NSRegularExpression *sgCreditLabels(void) {
+    static NSRegularExpression *labels;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        rows = [NSRegularExpression regularExpressionWithPattern:
-            @"^\\s*(?:lyrics(?:\\s+by)?|lyricists?|words\\s+by|(?:words|lyrics)\\s*(?:and|&)\\s*music(?:\\s+by)?|music\\s*(?:and|&)\\s*(?:lyrics|words)(?:\\s+by)?|作词作曲|作詞作曲|词曲作者|詞曲作者|词曲|詞曲|作词人|作詞人|词作者|詞作者|填词人|填詞人|填词|填詞|词作家|詞作家|作词家|作詞家|作词者|作詞者|作词|作詞|詞|词|작사)\\s*[:：]\\s*(.+)$"
+        // Only the first capture names lyricists. Other roles end the preceding list.
+        labels = [NSRegularExpression regularExpressionWithPattern:
+            @"(?:^|[\\s/／（(,，、;；])(?:(lyrics(?:\\s+by)?|lyricists?|words\\s+by|(?:words|lyrics)\\s*(?:and|&)\\s*music(?:\\s+by)?|music\\s*(?:and|&)\\s*(?:lyrics|words)(?:\\s+by)?|作[词詞]作曲|[词詞]曲(?:作者)?|作[词詞][人家者]?|[词詞]作[者家]|填[词詞]人?|[詞词]|작사)"
+            @"|written\\s+by|composers?|composed\\s+by|music(?:\\s+by)?|producers?|produced\\s+by|arrangers?|arranged\\s+by|作曲|曲|編曲|编曲|演唱|歌手|작곡|편곡)\\s*[:：]"
             options:NSRegularExpressionCaseInsensitive error:nil];
     });
-    return rows;
-}
-
-static NSRegularExpression *sgOtherCreditRows(void) {
-    static NSRegularExpression *rows;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        rows = [NSRegularExpression regularExpressionWithPattern:
-            @"^\\s*(?:written\\s+by|composers?|composed\\s+by|music(?:\\s+by)?|producers?|produced\\s+by|arrangers?|arranged\\s+by|作曲|編曲|编曲|작곡)\\s*[:：]"
-            options:NSRegularExpressionCaseInsensitive error:nil];
-    });
-    return rows;
-}
-
-static NSRegularExpression *sgCreditBreak(void) {
-    static NSRegularExpression *breakRow;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        // "作词: A 作曲: B" is one credit row on some Chinese lyric sheets; the lyricist ends
-        // where the next role label begins.
-        breakRow = [NSRegularExpression regularExpressionWithPattern:
-            @"[\\s/／（(,，、;；]+(?:作曲|編曲|编曲|作詞作曲|作词作曲|詞曲作者|词曲作者|詞曲|词曲|作詞人|作词人|词作者|詞作者|填词人|填詞人|填词|填詞|词作家|詞作家|作詞家|作词家|作詞者|作词者|作詞|作词|lyrics?\\s*(?:by)?|(?:words|lyrics)\\s*(?:and|&)\\s*music(?:\\s+by)?|music\\s*(?:and|&)\\s*(?:lyrics|words)(?:\\s+by)?|written\\s+by|composers?|composed\\s+by|producers?|produced\\s+by|arrangers?|arranged\\s+by|작사|작곡)\\s*[:：]"
-            options:NSRegularExpressionCaseInsensitive error:nil];
-    });
-    return breakRow;
-}
-
-static NSRegularExpression *sgInlineCreditRows(void) {
-    static NSRegularExpression *rows;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        // A row can put another role first: "作曲: B 作词: A". Find the lyricist label after
-        // a separator as well as at the start of a row.
-        rows = [NSRegularExpression regularExpressionWithPattern:
-            @"(?:^|[\\s/／（(,，、;；])(?:lyrics(?:\\s+by)?|lyricists?|words\\s+by|(?:words|lyrics)\\s*(?:and|&)\\s*music(?:\\s+by)?|music\\s*(?:and|&)\\s*(?:lyrics|words)(?:\\s+by)?|作词作曲|作詞作曲|词曲作者|詞曲作者|词曲|詞曲|作词人|作詞人|词作者|詞作者|填词人|填詞人|填词|填詞|词作家|詞作家|作词家|作詞家|作词者|作詞者|作词|作詞|詞|词|작사)\\s*[:：]\\s*(.+)$"
-            options:NSRegularExpressionCaseInsensitive error:nil];
-    });
-    return rows;
+    return labels;
 }
 
 NSArray<NSString *> *SGLyricsWritersFromLines(NSArray *lines) {
-    if (![lines isKindOfClass:NSArray.class] || !lines.count) return @[];
-    NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet orderedSet];
-    NSUInteger scanned = 0;
+    NSMutableArray *rows = [NSMutableArray array];
     for (id item in lines) {
-        if (++scanned > 24 || names.count >= kSGMaxWriters) break;
-        if (![item isKindOfClass:SGKaraokeLine.class]) continue;
-        NSString *text = SGKaraokeLineText((SGKaraokeLine *)item);
-        text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (rows.count == kOpeningRows) break;
+        [rows addObject:SGKaraokeLineText(item) ?: @""];
+    }
+    return SGLyricsWritersFromCredits(rows, NSMakeRange(NSNotFound, 0));
+}
+
+NSArray<NSString *> *SGLyricsWritersFromCredits(NSArray<NSString *> *rows, NSRange sung) {
+    NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet orderedSet];
+    BOOL stripped = sung.location != NSNotFound;
+    BOOL mayBeTitle = YES;
+    for (NSUInteger index = 0; index < rows.count && names.count < SGLyricsMaxWriters; index++) {
+        if (stripped && NSLocationInRange(index, sung)) continue;
+        NSString *row = rows[index];
+        NSString *text = [row stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (!text.length) continue;
         // A credit row can be wrapped in brackets by some LRC producers.
         if ((text.length > 2) && (([text hasPrefix:@"["] && [text hasSuffix:@"]"]) || ([text hasPrefix:@"【"] && [text hasSuffix:@"】"])))
             text = [[text substringWithRange:NSMakeRange(1, text.length - 2)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-        NSTextCheckingResult *match = [sgCreditRows() firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
-        if (match) {
-            NSString *value = [text substringWithRange:[match rangeAtIndex:1]];
-            NSRange next = [sgCreditBreak() rangeOfFirstMatchInString:value options:0 range:NSMakeRange(0, value.length)];
-            if (next.location != NSNotFound) value = [value substringToIndex:next.location];
+        NSArray<NSTextCheckingResult *> *labels = [sgCreditLabels() matchesInString:text options:0 range:NSMakeRange(0, text.length)];
+        // A provider's stripped rows can start with other roles we don't need to recognize.
+        if (!stripped && (!labels.count || labels.firstObject.range.location)) {
+            if ([text rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location == NSNotFound) continue;
+            if (!mayBeTitle) break;
+            mayBeTitle = NO;
+            continue;
+        }
+        mayBeTitle = NO;
+        for (NSUInteger i = 0; i < labels.count; i++) {
+            if ([labels[i] rangeAtIndex:1].location == NSNotFound) continue;
+            NSUInteger start = NSMaxRange(labels[i].range);
+            NSUInteger end = i + 1 < labels.count ? labels[i + 1].range.location : text.length;
+            NSString *value = [text substringWithRange:NSMakeRange(start, end - start)];
             for (NSString *name in SGLyricsWriterNames(value)) {
-                if (names.count >= kSGMaxWriters) break;
+                if (names.count >= SGLyricsMaxWriters) break;
                 [names addObject:name];
             }
-            continue;
         }
-        // A composer, producer or arranger row may come before the lyricist row; it is not ours
-        // to show, but it must not stop the rows after it from being read.
-        if ([sgOtherCreditRows() firstMatchInString:text options:0 range:NSMakeRange(0, text.length)]) {
-            NSTextCheckingResult *inlineMatch = [sgInlineCreditRows() firstMatchInString:text options:0
-                range:NSMakeRange(0, text.length)];
-            if (inlineMatch) {
-                NSString *value = [text substringWithRange:[inlineMatch rangeAtIndex:1]];
-                NSRange next = [sgCreditBreak() rangeOfFirstMatchInString:value options:0 range:NSMakeRange(0, value.length)];
-                if (next.location != NSNotFound) value = [value substringToIndex:next.location];
-                for (NSString *name in SGLyricsWriterNames(value)) {
-                    if (names.count >= kSGMaxWriters) break;
-                    [names addObject:name];
-                }
-            }
-            continue;
-        }
-        if ([text rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound) break;
     }
     return names.array;
 }
@@ -244,7 +218,7 @@ NSArray<NSString *> *SGLyricsWritersFromSpotifyCredits(id root) {
                 if (!writer) continue;
                 id name = [artist isKindOfClass:NSDictionary.class] ? (artist[@"name"] ?: artist[@"displayName"]) : artist;
                 sgAddWriter(names, name);
-                if (names.count >= kSGMaxWriters) break;
+                if (names.count >= SGLyricsMaxWriters) break;
             }
         }
         if (names.count) break;   // the first shape that carried credits is the answer

@@ -42,8 +42,12 @@ def filler(text):
 
 def main(path):
     xml = open(path, encoding="utf-8").read()
-    xml = re.sub(r"<(songwriters|lyricists)>.*?</\1>", "", xml, flags=re.S)
-    xml = re.sub(r"<meta\b[^>]*\bkey=\"(?:songwriter|songwriters|lyricist|lyricists)\"[^>]*/>", "", xml)
+    role = r"(?:songwriters?|lyricists?)"
+    prefix = r"(?:[\w.-]+:)?"
+    attrs = r"""(?:[^>"']|"[^"]*"|'[^']*')*?"""
+    xml = re.sub(rf"<({prefix}{role})(?=[\s/>]){attrs}(?:/>|>.*?</\1\s*>)", "", xml, flags=re.S | re.I)
+    xml = re.sub(rf"""<({prefix}meta){attrs}\s{prefix}key\s*=\s*(['"]){role}\2{attrs}(?:/>|>.*?</\1\s*>)""",
+                 "", xml, flags=re.S | re.I)
     # Text between tags only: the tags and their attributes stay exactly as they were.
     xml = re.sub(r">([^<]+)<", lambda m: ">" + filler(m.group(1)) + "<", xml)
     sys.stdout.write(xml)

@@ -3078,7 +3078,7 @@
 "settings.lyrics.use_beside_eevee.subtitle" = "僅當 EeveeSpotify 的歌詞確實已關閉時";
 "settings.lyrics.use_beside_eevee.title" = "仍然使用這些來源";
 "settings.lyrics.while_open" = "歌詞開啟時";
-"settings.lyrics.written_by" = "創作者：%@";
+"settings.lyrics.written_by" = "作詞：%@";
 
 "settings.lyricslook.adjust" = "調整樣式";
 "settings.lyricslook.adjust.a11y" = "調整";

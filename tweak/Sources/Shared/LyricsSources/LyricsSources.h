@@ -412,12 +412,8 @@ BOOL SGLyricsReplyFailed(NSURLResponse *response, NSError *error);
 // line's translation and pronunciation added where the head has them; nil when the document holds no
 // line the page could show.
 NSArray<SGKaraokeLine *> *SGTTMLLines(NSString *xml);
-// The same read also gives the role-specific lyricists (<lyricist> entries or
-// <meta key="lyricist" value="...">), normalized, without parsing the document twice.
-NSArray<SGKaraokeLine *> *SGTTMLRead(NSString *xml, NSArray<NSString *> **lyricists);
 // For a file the listener chose: with "Any" on the Lyrics page and no translation in one of the iPhone's languages,
-// its first one is taken, where SGTTMLLines takes none. `lyricists` receives the TTML credit metadata too.
-NSArray<SGKaraokeLine *> *SGTTMLReadForImport(NSString *xml, NSArray<NSString *> **lyricists);
+// its first one is taken, where SGTTMLLines takes none.
 NSArray<SGKaraokeLine *> *SGTTMLLinesForImport(NSString *xml);
 // LyricsCredits.m. The rows of a song that are sung: without the credits it opens with ("Title - Artist", credit rows,
 // a rights notice) and the roles it ends with. Only an unbroken run at either end goes, and a line with a colon that
@@ -427,7 +423,7 @@ NSRange SGLyricsSungRange(NSArray<NSString *> *texts, NSString *title, NSString 
 SGLyricsResult *SGLyricsWithoutCredits(SGLyricsResult *result, NSString *title, NSString *artist, NSRange *kept);
 void SGLyricsApplyAgents(NSArray<SGKaraokeLine *> *lines, id agents);
 // Provider timing metadata is kept verbatim; page lines retain the parser's order.
-SGLyricsResult *SGTTMLResult(NSString *xml, BOOL wordTimed);
+SGLyricsResult *SGTTMLResult(NSString *xml, BOOL wordTimed, id metadata);
 // SGLyricsBareText and SGLyricsShownTranslation are declared in Lyrics.h, beside the lines they read.
 // Timed `words` take precedence; plain readings follow the source beats or the estimated line.
 SGKaraokeLine *SGLyricsPronunciation(NSArray<SGKaraokeWord *> *words, NSString *plain, SGKaraokeLine *of);

@@ -992,7 +992,7 @@ static void checkNewSources(void) {
         @"lyrics": @[@{@"time": @0, @"duration": @1, @"text": @"x"}]});
     CHECK([plusWriters.lyricists isEqual:@[@"AC/DC"]]);
 
-    NSString *writerKey = @"spotifyglass.lyrics.lyricists";
+    NSString *writerKey = SGKeyLyricsLyricists;
     NSUserDefaults *writerDefaults = NSUserDefaults.standardUserDefaults;
     id previousWriters = [writerDefaults objectForKey:writerKey];
     [writerDefaults removeObjectForKey:writerKey];

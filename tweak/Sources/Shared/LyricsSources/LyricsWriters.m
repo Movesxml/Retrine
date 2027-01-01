@@ -1,12 +1,12 @@
 #import "LyricsWriters.h"
 #import "LyricsSources.h"
 #import "LyricsCache.h"
+#import "Core/SGPrefs.h"
 #import <CommonCrypto/CommonDigest.h>
 #import "Shared/SpotifyMetadata/SGSpotifyMetadata.h"
 
 NSNotificationName const SGLyricsWritersDidChangeNotification = @"spotifyglass.lyrics.writersDidChange";
 
-static NSString *const kSGWritersDefaultsKey = @"spotifyglass.lyrics.lyricists";
 enum { kSGMaxSavedWriters = 512 };
 static NSMutableDictionary<NSString *, NSDictionary *> *sgWriters;
 static SGLyricsRecency sgWriterOrder = {.limit = kSGMaxSavedWriters};
@@ -16,7 +16,7 @@ static NSMutableSet<NSString *> *sgFetchingWriters;
 
 static void sgSaveWriters(void) {
     NSArray *entries = [sgWriters objectsForKeys:sgWriterOrder.keys.array notFoundMarker:@{}];
-    [NSUserDefaults.standardUserDefaults setObject:entries forKey:kSGWritersDefaultsKey];
+    [NSUserDefaults.standardUserDefaults setObject:entries forKey:SGKeyLyricsLyricists];
 }
 
 static NSDictionary *sgWriterEntry(NSString *track) {
@@ -24,7 +24,7 @@ static NSDictionary *sgWriterEntry(NSString *track) {
         sgWriters = [NSMutableDictionary dictionary];
         sgFetchingWriters = [NSMutableSet set];
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        for (NSDictionary *item in [defaults arrayForKey:kSGWritersDefaultsKey]) {
+        for (NSDictionary *item in [defaults arrayForKey:SGKeyLyricsLyricists]) {
             if (![item isKindOfClass:NSDictionary.class]) continue;
             NSString *key = item[@"track"], *source = item[@"source"];
             if (![key isKindOfClass:NSString.class] || !key.length ||

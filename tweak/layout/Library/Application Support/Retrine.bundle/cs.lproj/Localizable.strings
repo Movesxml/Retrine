@@ -4307,6 +4307,7 @@ Copyright (c) GD Studio (README neuvádí rok)
 "settings.player.expand_sticky_header.title" = "Rozbalit připnuté záhlaví klepnutím";
 "settings.player.fluid.blur" = "Rozostření";
 "settings.player.fluid.brightness" = "Jas";
+"settings.player.fluid.contrast" = "Kontrast";
 "settings.player.fluid.footer" = "Plynulé nechá cover art proudit a prolne do něj cover art další skladby, spotřebuje ale o něco víc baterie. Jas nad 100 % může zhoršit čitelnost bílého textu. Při pozastavené skladbě pozadí stojí. Animované a Vizualizér tohle nastavení používají tam, kde zobrazují Tekuté.";
 "settings.player.fluid.grain" = "Zrno";
 "settings.player.fluid.renderer.light" = "Lehké";

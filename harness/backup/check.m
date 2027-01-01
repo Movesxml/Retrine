@@ -1435,6 +1435,7 @@ static void runChecks(UIWindowScene *scene) {
             @"spotifyglass.lockscreen.lyricsSize":@2, @"spotifyglass.lockscreen.keepWidgetCover":@YES,
             @"spotifyglass.homeGradientHeight":@1, @"spotifyglass.navbar.layout":@[@{@"id":@"home", @"hidden":@NO}],
             @"spotifyglass.navbar.split":@[@"home"], @"spotifyglass.redesign.fluid.speed":@125,
+            @"spotifyglass.redesign.fluid.contrast":@140,
             @"spotifyglass.lyrics.pip.original.size":@64, @"spotifyglass.lyrics.pip.original.weight":@2,
             @"spotifyglass.lyrics.pip.verticalPosition":@2,
             @"spotifyglass.lyrics.pip.pronunciation.size":@16, @"spotifyglass.lyrics.pip.pronunciation.weight":@0,

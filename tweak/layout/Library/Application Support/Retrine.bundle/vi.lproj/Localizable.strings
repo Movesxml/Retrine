@@ -4277,6 +4277,7 @@
 "settings.player.expand_sticky_header.title" = "Mở rộng tiêu đề cố định khi chạm";
 "settings.player.fluid.blur" = "Độ mờ";
 "settings.player.fluid.brightness" = "Độ sáng";
+"settings.player.fluid.contrast" = "Độ tương phản";
 "settings.player.fluid.footer" = "Mượt mà cho phép ảnh bìa chuyển động trôi và hòa ảnh bìa bài tiếp theo vào, tốn thêm một ít pin. Độ sáng trên 100% có thể khiến chữ trắng khó đọc hơn. Bài hát tạm dừng sẽ giữ nền đứng yên. Chuyển động và Hiệu ứng hình ảnh dùng các thiết lập này ở phần hiển thị Lưu chuyển.";
 "settings.player.fluid.grain" = "Nhiễu hạt";
 "settings.player.fluid.renderer.light" = "Nhẹ";

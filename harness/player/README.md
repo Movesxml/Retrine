@@ -311,6 +311,8 @@ come late, out of order, or not at all.
   during lookup and playback. It checks the Still and Colors fallbacks, switching the main background
   to Still and then Fluid, the hold switch, and the existing Full-screen cover and Visualizer preferences.
   It also covers Low Power Mode, the pinned card's layout and accessibility, and cleanup when the page closes.
+  Last, it draws Blur behind controls over a flat dark backdrop, which must come out within 2 of 255 everywhere, and
+  over stripes, which must lose their detail but keep their average color and show no edge at either end.
   Run `sh harness/player/settings-check.sh` for the scenario verdict.
 - `preview` hides the live player's background plane, opens the Player page in Still, and picks
   Animated on it. The card looks the track's clip up itself: nothing is asked for before the page or while Still
@@ -443,7 +445,7 @@ come late, out of order, or not at all.
   changes under an opaque landscape window must also schedule zero portrait preparations. Closing the window must
   schedule just one and present the latest cover on the first portrait drawable.
   `fluid-fragment-check.sh` separately checks Metal's active texture bindings for settled and fading copies, plus the
-  `showVertex`/`showFragment` pipeline and 64-byte `ShowU` layout.
+  `showVertex`/`showFragment` pipeline and 80-byte `ShowU` layout.
   `backdrop-ink-check.sh` checks `SGRInkSolve` and `SGRRestyle.m`'s color backdrop sampling (`SGRInkFor`,
   `SGRInkPlainColor`, hue-change notifications, split fields and Increase Contrast) on Mac Catalyst.
   `motion-lifecycle-check.sh` checks `PlayerField.x` and `PlayerMotion.x` clip retention through cancelled closes and

@@ -1378,7 +1378,8 @@ static NSArray<SGModSection *> *backgroundSections(SGModPage *(^host)(void), dis
     SGModRow *grain = fluidSlider(SGL(@"settings.player.fluid.grain", @"Grain"), SGRFluidGrain, @"%");
     NSArray<SGModRow *> *fluid = @[
         preset, renderer, fluidSlider(SGL(@"settings.player.fluid.speed", @"Speed"), SGRFluidSpeed, @"%"), fluidSlider(SGL(@"settings.player.fluid.warp", @"Warp"), SGRFluidWarp, @"%"), fluidSlider(SGL(@"settings.player.fluid.blur", @"Blur"), SGRFluidBlur, @""),
-        fluidSlider(SGL(@"settings.player.fluid.saturation", @"Saturation"), SGRFluidSaturation, @"%"), fluidSlider(SGL(@"settings.player.fluid.brightness", @"Brightness"), SGRFluidBrightness, @"%"), grain, reset,
+        fluidSlider(SGL(@"settings.player.fluid.saturation", @"Saturation"), SGRFluidSaturation, @"%"), fluidSlider(SGL(@"settings.player.fluid.brightness", @"Brightness"), SGRFluidBrightness, @"%"),
+        fluidSlider(SGL(@"settings.player.fluid.contrast", @"Contrast"), SGRFluidContrast, @"%"), grain, reset,
     ];
     BOOL (^showFluid)(void) = ^BOOL { return SGRPlayerBackground() == SGRPlayerBackgroundFluid ||
         (sheet && SGRPlayerBackground() == SGRPlayerBackgroundAnimated && noClipStored() == SGRNoClipFluid); };

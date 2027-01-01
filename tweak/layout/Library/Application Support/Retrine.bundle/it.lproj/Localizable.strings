@@ -4564,6 +4564,7 @@
 "settings.player.expand_sticky_header.title" = "Espandi l'intestazione fissa al tocco";
 "settings.player.fluid.blur" = "Sfocatura";
 "settings.player.fluid.brightness" = "Luminosità";
+"settings.player.fluid.contrast" = "Contrasto";
 "settings.player.fluid.footer" = "Fluido lascia scorrere la copertina e vi porta dentro quella del brano successivo, consumando un po' più di batteria. Una luminosità oltre il 100% può rendere il testo bianco più difficile da leggere. Un brano in pausa ferma lo sfondo. Animato e Visualizzatore usano questi valori dove mostrano Fluido.";
 "settings.player.fluid.grain" = "Grana";
 "settings.player.fluid.renderer.light" = "Leggero";

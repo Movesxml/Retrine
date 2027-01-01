@@ -4850,6 +4850,7 @@
 "settings.player.expand_sticky_header.title" = "Fixierten Header beim Tippen erweitern";
 "settings.player.fluid.blur" = "Unschärfe";
 "settings.player.fluid.brightness" = "Helligkeit";
+"settings.player.fluid.contrast" = "Kontrast";
 "settings.player.fluid.footer" = "„Sanft“ lässt das Cover fließen und blendet das nächste Cover weich ein, verbraucht aber etwas mehr Akku. Helligkeit über 100 % kann weißen Text schwerer lesbar machen. Ein pausierter Song hält den Hintergrund an. Animiert und Visualizer nutzen diese Werte, wo sie „Flüssig“ zeigen.";
 "settings.player.fluid.grain" = "Körnung";
 "settings.player.fluid.preset.custom" = "Eigenes";

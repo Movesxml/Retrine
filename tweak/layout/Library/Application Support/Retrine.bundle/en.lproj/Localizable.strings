@@ -4859,6 +4859,7 @@
 "settings.player.expand_sticky_header.title" = "Expand the sticky header on tap";
 "settings.player.fluid.blur" = "Blur";
 "settings.player.fluid.brightness" = "Brightness";
+"settings.player.fluid.contrast" = "Contrast";
 "settings.player.fluid.footer" = "Smooth lets the cover flow and carries the next song's cover in through it, using a little more battery. Brightness above 100% can make white text harder to read. A paused song holds the background still. Animated and Visualizer use these where they show Fluid.";
 "settings.player.fluid.grain" = "Grain";
 "settings.player.fluid.preset.custom" = "Custom";

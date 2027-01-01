@@ -4355,6 +4355,7 @@
 "settings.player.expand_sticky_header.title" = "轻点展开固定页头";
 "settings.player.fluid.blur" = "模糊";
 "settings.player.fluid.brightness" = "亮度";
+"settings.player.fluid.contrast" = "对比度";
 "settings.player.fluid.footer" = "平滑样式会让封面以流体效果流动，并带入下一首歌曲的封面，会稍微多耗电。亮度超过 100% 时，白色文字可能更难看清。歌曲暂停时背景会保持静止。动态和可视化效果在显示流体背景的位置会使用这些设置。";
 "settings.player.fluid.grain" = "颗粒";
 "settings.player.fluid.renderer.light" = "轻量";

@@ -4359,6 +4359,7 @@
 "settings.player.expand_sticky_header.title" = "Разворачивать закреплённую шапку по нажатию";
 "settings.player.fluid.blur" = "Размытие";
 "settings.player.fluid.brightness" = "Яркость";
+"settings.player.fluid.contrast" = "Контраст";
 "settings.player.fluid.footer" = "«Плавный» создаёт текучее движение обложки и плавный переход к следующей, расходуя чуть больше заряда. Яркость выше 100% может ухудшить читаемость белого текста. На паузе фон замирает. «Анимированный» и «Визуализатор» используют эти параметры, когда показывают «Живой» фон.";
 "settings.player.fluid.grain" = "Зернистость";
 "settings.player.fluid.renderer.light" = "Лёгкий";

@@ -4264,6 +4264,7 @@ Copyright (c) GD Studio (у README рік не вказано)
 "settings.player.expand_sticky_header.title" = "Розгортати закріплений заголовок дотиком";
 "settings.player.fluid.blur" = "Розмиття";
 "settings.player.fluid.brightness" = "Яскравість";
+"settings.player.fluid.contrast" = "Контраст";
 "settings.player.fluid.footer" = "«Плавний» дозволяє обкладинці перетікати й вводить через неї обкладинку наступної пісні, витрачаючи трохи більше батареї. Яскравість понад 100% може зробити білий текст менш читабельним. На паузі фон завмирає. «Анімований» і «Візуалізатор» використовують ці параметри там, де показують «Плинний».";
 "settings.player.fluid.grain" = "Зерно";
 "settings.player.fluid.renderer.light" = "Легкий";

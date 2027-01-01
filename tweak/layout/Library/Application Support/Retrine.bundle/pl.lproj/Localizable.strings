@@ -4181,6 +4181,7 @@ Przeniesione z niego na stronę Premium, reklamy i prywatność: Ukryj reklamy (
 "settings.player.expand_sticky_header.title" = "Rozwijaj przypięty nagłówek po dotknięciu";
 "settings.player.fluid.blur" = "Rozmycie";
 "settings.player.fluid.brightness" = "Jasność";
+"settings.player.fluid.contrast" = "Kontrast";
 "settings.player.fluid.footer" = "Płynne pozwala okładce falować i wprowadza przez nią okładkę następnego utworu, zużywając nieco więcej baterii. Jasność powyżej 100% może utrudnić czytanie białego tekstu. Wstrzymany utwór zatrzymuje tło. Animowane i Wizualizator używają tych ustawień tam, gdzie pokazują Fluid.";
 "settings.player.fluid.grain" = "Ziarno";
 "settings.player.fluid.renderer.light" = "Lekki";

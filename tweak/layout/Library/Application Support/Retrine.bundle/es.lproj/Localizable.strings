@@ -4355,6 +4355,7 @@ Portado de él, en la página Premium, anuncios y privacidad: Ocultar anuncios (
 "settings.player.expand_sticky_header.title" = "Expandir el encabezado fijo al tocar";
 "settings.player.fluid.blur" = "Desenfoque";
 "settings.player.fluid.brightness" = "Brillo";
+"settings.player.fluid.contrast" = "Contraste";
 "settings.player.fluid.footer" = "Fluido hace que la portada fluya e introduce a través de ella la portada de la siguiente canción, usando algo más de batería. Un brillo superior al 100% puede dificultar la lectura del texto blanco. Una canción en pausa detiene el fondo. Animado y Visualizador usan estos ajustes donde muestran Fluido.";
 "settings.player.fluid.grain" = "Grano";
 "settings.player.fluid.renderer.light" = "Ligero";

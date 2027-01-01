@@ -28,8 +28,9 @@
 //              without a clip read from its field choice and two switches, the pinned card shrinking
 //              as the rows scroll, its demo, the card refreshed for another track with late clips
 //              dropped, paused while covered and stopped once closed, the Buttons chips, the card and the chips
-//              whole at narrow widths and the largest text, and no command sent to the player; the log ends
-//              with settings checks n of m right -- PASS or FAIL, and the app exits with it
+//              whole at narrow widths and the largest text, no command sent to the player, and what Blur behind
+//              controls draws over a flat and a striped backdrop; the log ends with settings checks n of m right --
+//              PASS or FAIL, and the app exits with it
 //     preview  the Player page's card picking Animated while the player has no clip (the background Still at
 //              launch): the card looks the track's clip up itself, shows Fluid until it comes in 2 s late, then
 //              the clip; the clip is in the store for the player, and asked for only while the page shows;
@@ -5894,6 +5895,91 @@ static void installSettingsWorkProbes(void) {
     }));
 }
 
+// `view` as the screen composites it, a pixel a point on every device, as sRGB RGBA bytes.
+static NSData *compositedPixels(UIView *view) {
+    size_t width = (size_t)view.bounds.size.width, height = (size_t)view.bounds.size.height;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat new];
+    format.scale = 1;
+    format.opaque = YES;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    UIImage *image = [[[UIGraphicsImageRenderer alloc] initWithSize:view.bounds.size format:format]
+        imageWithActions:^(UIGraphicsImageRendererContext *context) { [view drawViewHierarchyInRect:view.bounds afterScreenUpdates:YES]; }];
+    NSMutableData *pixels = [NSMutableData dataWithLength:width * height * 4];
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef bitmap = CGBitmapContextCreate(pixels.mutableBytes, width, height, 8, width * 4, space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    CGContextDrawImage(bitmap, CGRectMake(0, 0, width, height), image.CGImage);
+    CGContextRelease(bitmap);
+    return pixels;
+}
+
+// Blur behind controls over a flat dark backdrop and over stripes: the flat one is not touched anywhere, and the stripes
+// lose their detail in the middle, keep their average color on every row, and change nowhere at a step.
+- (void)checkControlsBlurPixels {
+    enum { kWide = 320, kTall = 520, kTitle = 200, kBottom = 460, kFrom = 80, kTo = 240 };
+    UIView *host = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kWide, kTall)];
+    UIView *backdrop = [[UIView alloc] initWithFrame:host.bounds];
+    backdrop.backgroundColor = [UIColor colorWithRed:30 / 255.0 green:24 / 255.0 blue:18 / 255.0 alpha:1];
+    [host addSubview:backdrop];
+    [self.window addSubview:host];
+    BOOL stored = SGHidden(SGRKeyPlayerControlsBlur);
+    NSData *(^drawn)(BOOL) = ^NSData *(BOOL on) {
+        SGSetEnabled(SGRKeyPlayerControlsBlur, on);
+        SGRPlayerPlaceControlsBlur(backdrop, kTitle, kBottom);
+        HARNESS_CHECK(host.subviews.count == (on ? 2u : 1u));
+        return compositedPixels(host);
+    };
+    NSData *plain = drawn(NO), *blurred = drawn(YES);
+    int worst = 0, worstRow = 0;
+    for (int i = 0; i < kWide * kTall * 4; i++) {
+        int off = abs(((const uint8_t *)plain.bytes)[i] - ((const uint8_t *)blurred.bytes)[i]);
+        if (off > worst) { worst = off; worstRow = i / 4 / kWide; }
+    }
+    const uint8_t *flat = plain.bytes;
+    [self expect:worst <= 2 && abs(flat[0] - 30) <= 1 && abs(flat[2] - 18) <= 1 step:@"controls blur leaves a flat dark backdrop as it is"
+          detail:[NSString stringWithFormat:@"at most %d of 255 off, at row %d", worst, worstRow]];
+
+    backdrop.backgroundColor = [UIColor colorWithRed:0.05 green:0.1 blue:0.12 alpha:1];
+    for (int x = 0; x < kWide; x += 16) {
+        UIView *stripe = [[UIView alloc] initWithFrame:CGRectMake(x, 0, 8, kTall)];
+        stripe.backgroundColor = [UIColor colorWithRed:0.1 green:0.5 blue:0.6 alpha:1];
+        [backdrop addSubview:stripe];
+    }
+    plain = drawn(NO);
+    blurred = drawn(YES);
+    // Over ten whole stripes of the row, clear of the sides.
+    int (^spread)(NSData *, int) = ^int(NSData *pixels, int row) {
+        const uint8_t *p = (const uint8_t *)pixels.bytes + row * kWide * 4;
+        int least = 255, most = 0;
+        for (int x = kFrom; x < kTo; x++) { least = MIN(least, p[x * 4 + 1]); most = MAX(most, p[x * 4 + 1]); }
+        return most - least;
+    };
+    int full = spread(plain, 300), step = 0, stepRow = 0;
+    double tint = 0;
+    const uint8_t *a = plain.bytes, *b = blurred.bytes;
+    for (int y = 0; y < kTall; y++) {
+        for (int c = 0; c < 3; c++) {
+            double before = 0, after = 0;
+            for (int x = kFrom; x < kTo; x++) {
+                int i = (y * kWide + x) * 4 + c;
+                before += a[i];
+                after += b[i];
+                int change = y ? abs(b[i] - b[i - kWide * 4]) : 0;
+                if (change > step) { step = change; stepRow = y; }
+            }
+            tint = MAX(tint, fabs(after - before) / (kTo - kFrom));
+        }
+    }
+    [self expect:full > 90 && spread(blurred, 220) < full / 4 && spread(blurred, 300) < full / 4 && spread(blurred, 380) < full / 4
+            step:@"controls blur takes the detail out of stripes"
+          detail:[NSString stringWithFormat:@"%d without, %d, %d and %d with it", full, spread(blurred, 220), spread(blurred, 300), spread(blurred, 380)]];
+    [self expect:tint <= 3 step:@"controls blur keeps the stripes' average color on every row" detail:[NSString stringWithFormat:@"%.1f of 255 off", tint]];
+    [self expect:spread(blurred, kBottom - 1) > full * 3 / 4 && step < full / 4 step:@"controls blur begins and ends without an edge"
+          detail:[NSString stringWithFormat:@"%d left on its last row, at most %d from one row to the next, at row %d", spread(blurred, kBottom - 1), step, stepRow]];
+    drawn(stored);
+    [host removeFromSuperview];
+}
+
 // The redesign's Player page over the player, with the clip of `motion` in. Song without a clip: what it reads from
 // the two switches, and each choice leaving the other off at every write; the pinned card, its demo, and that neither
 // sends the player anything; the card refreshed for another track with late answers dropped, paused while the page
@@ -6847,6 +6933,7 @@ static void installSettingsWorkProbes(void) {
         [self expect:latePreviewCallbacks == 0 && SGRPlayerMotionPreview(nil) == nil
                 step:@"dismissal cancels the pending preview result" detail:[NSString stringWithFormat:@"%lu late callbacks", (unsigned long)latePreviewCallbacks]];
         [self expect:SGRHarnessPlayerCommands() == 0 step:@"no command sent to the player" detail:[NSString stringWithFormat:@"%lu commands", (unsigned long)SGRHarnessPlayerCommands()]];
+        [self checkControlsBlurPixels];
         NSLog(@"[harness] settings checks: %lu of %lu right -- %@", (unsigned long)(self->_checks - self->_failures), (unsigned long)self->_checks,
               self->_failures ? @"FAIL" : @"PASS");
         exit(self->_failures ? 1 : 0);
